@@ -1311,6 +1311,64 @@ button:active > .arrow,
   cursor: grabbing;
 }
 
+.nepal-map-tooltip {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 6;
+  pointer-events: none;
+  opacity: 1;
+  min-width: 152px;
+  max-width: 220px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: #081320;
+  border: 1px solid rgba(104, 227, 224, 0.45);
+  box-shadow: 0 14px 32px rgba(2, 8, 16, 0.68);
+  font-family: var(--font-sans);
+}
+
+.nepal-map-tooltip.is-home {
+  border-color: rgba(220, 20, 60, 0.72);
+  box-shadow: 0 12px 28px rgba(220, 20, 60, 0.22), 0 8px 20px rgba(2, 8, 16, 0.5);
+}
+
+.nepal-map-tooltip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.nepal-map-tooltip-city {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  line-height: 1.25;
+  color: #f1f5f9;
+}
+
+.nepal-map-tooltip-latency {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ice);
+  white-space: nowrap;
+}
+
+.nepal-map-tooltip.is-home .nepal-map-tooltip-latency {
+  color: #ff6b81;
+}
+
+.nepal-map-tooltip-province {
+  margin-top: 3px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: #9dabbc;
+}
+
 .asia-map-caption {
   display: flex;
   flex-wrap: wrap;
@@ -1337,6 +1395,10 @@ button:active > .arrow,
 
 .asia-map-caption .k-lime {
   background: #9ecb2c;
+}
+
+.asia-map-caption .k-crimson {
+  background: #dc143c;
 }
 
 .asia-map-caption .k-amber {

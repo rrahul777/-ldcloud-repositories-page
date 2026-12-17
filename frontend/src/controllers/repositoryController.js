@@ -333,10 +333,10 @@ export function useRepositoryController({ adminMode = false } = {}) {
     (formInput) => {
       if (!isAdmin) return { ok: false, error: 'Admin authentication required.' };
       if (!formInput.label || !formInput.label.trim()) {
-        return { ok: false, error: 'Please enter a metric label (e.g., Uptime SLA or Network).' };
+        return { ok: false, error: 'Please enter a metric label (e.g., Bandwidth or Network).' };
       }
       if (formInput.kind === 'fixed' && (!formInput.fixedValue || !formInput.fixedValue.trim())) {
-        return { ok: false, error: 'Please enter a value for this static card (e.g., 10 or 99.99%).' };
+        return { ok: false, error: 'Please enter a value for this static card (e.g., 10 or Daily).' };
       }
 
       if (editingStat) {
@@ -409,7 +409,7 @@ export function useRepositoryController({ adminMode = false } = {}) {
         return { ok: false, error: 'Please enter a route / POP name (e.g., Dharan POP).' };
       }
       if (!formInput.distance || !formInput.distance.trim()) {
-        return { ok: false, error: 'Please enter a latency / SLA readout (e.g., 12–16 ms).' };
+        return { ok: false, error: 'Please enter a latency readout (e.g., 6–10 ms).' };
       }
 
       if (editingRoute) {

@@ -102,7 +102,7 @@ export default function AdminStatModal({
               id="stat-label-input"
               type="text"
               required
-              placeholder="e.g., Network, Uptime SLA, Bandwidth"
+              placeholder="e.g., Network, Bandwidth, Mirrors"
               value={form.label}
               onChange={(e) => {
                 setForm((p) => ({ ...p, label: e.target.value }));
@@ -137,7 +137,7 @@ export default function AdminStatModal({
                   id="stat-value-input"
                   type="text"
                   required
-                  placeholder="e.g., 10 or 99.99%"
+                  placeholder="e.g., 10 or Daily"
                   value={form.fixedValue}
                   onChange={(e) => {
                     setForm((p) => ({ ...p, fixedValue: e.target.value }));
@@ -150,7 +150,7 @@ export default function AdminStatModal({
                 <input
                   id="stat-unit-input"
                   type="text"
-                  placeholder="e.g., Gbps, ms, SLA"
+                  placeholder="e.g., Gbps, ms, TB"
                   value={form.unit}
                   onChange={(e) => setForm((p) => ({ ...p, unit: e.target.value }))}
                 />

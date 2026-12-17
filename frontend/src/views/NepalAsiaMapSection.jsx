@@ -12,7 +12,7 @@
 
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   EXTRA_NEPAL_CITIES,
   LDCLOUD_FACILITY_FACTS,
@@ -29,6 +29,8 @@ const COS_LAT = Math.cos(NEPAL_BOUNDS.centerLat * D2R);
 const SLAB_BOTTOM = -0.26;
 const SLAB_TOP = 0.0;
 const CAM_DIST = 11.5;
+const LABEL_FONT_SIZE = 12;
+const LABEL_LETTER_SPACING = 0.2;
 
 function geoToMapXY(lon, lat) {
   return [
@@ -151,6 +153,272 @@ function matchSiteForRoute(row, sites) {
   return null;
 }
 
+function findRouteForSite(siteId, siteName, routes, sites) {
+  const nonUpstream = routes.filter((r) => !r.upstream);
+  const exact = nonUpstream.find((r) => matchSiteForRoute(r, sites) === siteId);
+  if (exact) return exact;
+  if (siteName) {
+    const lower = siteName.toLowerCase();
+    const byName = nonUpstream.find((r) =>
+      String(r.city || '').toLowerCase().includes(lower)
+    );
+    if (byName) return byName;
+  }
+  return null;
+}
+
+function resolveCanvasManropeFamily(canvasEl) {
+  if (typeof window === 'undefined') return 'sans-serif';
+  const rootVar = getComputedStyle(document.documentElement)
+    .getPropertyValue('--font-manrope')
+    .trim();
+  const computed =
+    getComputedStyle(canvasEl).fontFamily ||
+    getComputedStyle(document.body).fontFamily;
+  if (rootVar) {
+    return `${rootVar}, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  }
+  return computed || 'sans-serif';
+}
+
+function measureSpacedTextWidth(ctx, text, spacingPx = LABEL_LETTER_SPACING) {
+  if ('letterSpacing' in ctx) {
+    ctx.letterSpacing = `${spacingPx}px`;
+    return ctx.measureText(text).width;
+  }
+  const base = ctx.measureText(text).width;
+  return base + Math.max(0, text.length - 1) * spacingPx;
+}
+
+function renderSpacedText(ctx, text, x, y, method, spacingPx = LABEL_LETTER_SPACING) {
+  if ('letterSpacing' in ctx) {
+    ctx.letterSpacing = `${spacingPx}px`;
+    ctx[method](text, x, y);
+    return;
+  }
+  const totalW = measureSpacedTextWidth(ctx, text, spacingPx);
+  let cursorX =
+    ctx.textAlign === 'center'
+      ? x - totalW * 0.5
+      : ctx.textAlign === 'end' || ctx.textAlign === 'right'
+        ? x - totalW
+        : x;
+  const prevAlign = ctx.textAlign;
+  ctx.textAlign = 'left';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    ctx[method](ch, cursorX, y);
+    cursorX += ctx.measureText(ch).width + spacingPx;
+  }
+  ctx.textAlign = prevAlign;
+}
+
+function drawRoundedPill(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function segsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
+  const ccw = (p1x, p1y, p2x, p2y, p3x, p3y) =>
+    (p3y - p1y) * (p2x - p1x) > (p2y - p1y) * (p3x - p1x);
+  return (
+    ccw(ax, ay, cx, cy, dx, dy) !== ccw(bx, by, cx, cy, dx, dy) &&
+    ccw(ax, ay, bx, by, cx, cy) !== ccw(ax, ay, bx, by, dx, dy)
+  );
+}
+
+function buildPolylineEntry(pts) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const px = pts[i][0];
+    const py = pts[i][1];
+    if (px < minX) minX = px;
+    if (py < minY) minY = py;
+    if (px > maxX) maxX = px;
+    if (py > maxY) maxY = py;
+  }
+  return { pts, minX, minY, maxX, maxY };
+}
+
+function rectClearsObstacles(rx, ry, rw, rh, obstacles, pad) {
+  const x1 = rx - pad;
+  const y1 = ry - pad;
+  const x2 = rx + rw + pad;
+  const y2 = ry + rh + pad;
+  const corners = [
+    [x1, y1],
+    [x2, y1],
+    [x2, y2],
+    [x1, y2],
+  ];
+  for (let o = 0; o < obstacles.length; o++) {
+    const ob = obstacles[o];
+    if (ob.maxX < x1 || ob.minX > x2 || ob.maxY < y1 || ob.minY > y2) {
+      continue;
+    }
+    const poly = ob.pts;
+    for (let i = 0; i < poly.length - 1; i++) {
+      const ax = poly[i][0];
+      const ay = poly[i][1];
+      const bx = poly[i + 1][0];
+      const by = poly[i + 1][1];
+      if (
+        (ax >= x1 && ax <= x2 && ay >= y1 && ay <= y2) ||
+        (bx >= x1 && bx <= x2 && by >= y1 && by <= y2)
+      ) {
+        return false;
+      }
+      for (let c = 0; c < 4; c++) {
+        const [cx, cy] = corners[c];
+        const [dx, dy] = corners[(c + 1) % 4];
+        if (segsIntersect(ax, ay, bx, by, cx, cy, dx, dy)) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function segClearsRect(ax, ay, bx, by, rect, pad = 2) {
+  const x1 = rect[0] - pad;
+  const y1 = rect[1] - pad;
+  const x2 = rect[0] + rect[2] + pad;
+  const y2 = rect[1] + rect[3] + pad;
+  if (
+    (ax >= x1 && ax <= x2 && ay >= y1 && ay <= y2) ||
+    (bx >= x1 && bx <= x2 && by >= y1 && by <= y2)
+  ) {
+    return false;
+  }
+  const corners = [
+    [x1, y1],
+    [x2, y1],
+    [x2, y2],
+    [x1, y2],
+  ];
+  for (let c = 0; c < 4; c++) {
+    const [cx, cy] = corners[c];
+    const [dx, dy] = corners[(c + 1) % 4];
+    if (segsIntersect(ax, ay, bx, by, cx, cy, dx, dy)) return false;
+  }
+  return true;
+}
+
+function rectsOverlap(a, b, pad = 4) {
+  return (
+    a[0] - pad < b[0] + b[2] &&
+    a[0] + a[2] + pad > b[0] &&
+    a[1] - pad < b[1] + b[3] &&
+    a[1] + a[3] + pad > b[1]
+  );
+}
+
+function buildLabelCandidates(site, isCompact) {
+  const primaryDx = isCompact && site.mobileDx !== undefined ? site.mobileDx : site.dx ?? 8;
+  const primaryDy = isCompact && site.mobileDy !== undefined ? site.mobileDy : site.dy ?? -10;
+  const primaryAlign =
+    isCompact && site.mobileAlign !== undefined
+      ? site.mobileAlign
+      : site.align || 'start';
+
+  const list = [[primaryDx, primaryDy, primaryAlign]];
+  const distances = [12, 16, 22, 30, 42];
+  for (const d of distances) {
+    list.push(
+      [-d * 0.45, d, 'end'],
+      [0, d, 'center'],
+      [d * 0.45, d, 'start'],
+      [-d, 0, 'end'],
+      [d, 0, 'start'],
+      [-d * 0.45, -d, 'end'],
+      [0, -d, 'center'],
+      [d * 0.45, -d, 'start']
+    );
+  }
+  return list;
+}
+
+function resolveCandidateRect(topX, topY, dx, dy, align, boxW, boxH) {
+  const tx = topX + dx;
+  const ty = topY + dy;
+  const lx =
+    align === 'end' ? tx - boxW : align === 'center' ? tx - boxW * 0.5 : tx;
+  const ry = ty - boxH * 0.5;
+  return { tx, ty, lx, ry, rect: [lx, ry, boxW, boxH] };
+}
+
+function findLabelPlacement({
+  topX,
+  topY,
+  boxW,
+  boxH,
+  candidates,
+  W,
+  H,
+  dotBoxes,
+  placedBoxes,
+  placedLeaders,
+  strictObstacles,
+  borderOnlyObstacles,
+}) {
+  const evaluate = (checkObstacles, checkLeaders, padObs, padBox) => {
+    for (const [dx, dy, align] of candidates) {
+      const resolved = resolveCandidateRect(topX, topY, dx, dy, align, boxW, boxH);
+      const { lx, ry, rect } = resolved;
+      if (lx < 4 || lx + boxW > W - 4 || ry < 4 || ry + boxH > H - 4) continue;
+      if (dotBoxes.some((db) => rectsOverlap(rect, db, 4))) continue;
+      if (placedBoxes.some((pb) => rectsOverlap(rect, pb, padBox))) continue;
+      if (checkObstacles && !rectClearsObstacles(lx, ry, boxW, boxH, checkObstacles, padObs)) {
+        continue;
+      }
+      const anchorX = Math.max(lx, Math.min(lx + boxW, topX));
+      const anchorY = Math.max(ry, Math.min(ry + boxH, topY));
+      if (checkLeaders) {
+        const leaderCrosses =
+          placedBoxes.some((pb) => !segClearsRect(topX, topY, anchorX, anchorY, pb, 2)) ||
+          placedLeaders.some((pl) =>
+            segsIntersect(topX, topY, anchorX, anchorY, pl[0], pl[1], pl[2], pl[3])
+          );
+        if (leaderCrosses) continue;
+      }
+      return { ...resolved, align, anchorX, anchorY };
+    }
+    return null;
+  };
+
+  return (
+    evaluate(strictObstacles, true, 1.5, 3) ||
+    evaluate(strictObstacles, false, 1.2, 2.5) ||
+    evaluate(borderOnlyObstacles, false, 1, 2) ||
+    evaluate(null, false, 0, 1) ||
+    (() => {
+      const [dx, dy, align] = candidates[0];
+      const resolved = resolveCandidateRect(topX, topY, dx, dy, align, boxW, boxH);
+      const lx = Math.max(4, Math.min(W - boxW - 4, resolved.lx));
+      const ry = Math.max(4, Math.min(H - boxH - 4, resolved.ry));
+      const tx = align === 'end' ? lx + boxW : align === 'center' ? lx + boxW * 0.5 : lx;
+      const ty = ry + boxH * 0.5;
+      const anchorX = Math.max(lx, Math.min(lx + boxW, topX));
+      const anchorY = Math.max(ry, Math.min(ry + boxH, topY));
+      return { tx, ty, lx, ry, rect: [lx, ry, boxW, boxH], align, anchorX, anchorY };
+    })()
+  );
+}
+
 export default function NepalAsiaMapSection({
   motionPaused = false,
   suspended = false,
@@ -162,9 +430,15 @@ export default function NepalAsiaMapSection({
   onDeleteRoute,
   onResetRoutes,
 }) {
+  const stageRef = useRef(null);
   const canvasRef = useRef(null);
+  const tooltipRef = useRef(null);
   const motionPausedRef = useRef(motionPaused || suspended);
+  const suspendedRef = useRef(suspended);
   const activeSiteRef = useRef(null);
+  const syncTooltipRef = useRef(null);
+  const redrawStaticRef = useRef(null);
+
   const [hoveredSiteId, setHoveredSiteId] = useState(null);
   const [selectedSiteId, setSelectedSiteId] = useState(null);
 
@@ -172,7 +446,10 @@ export default function NepalAsiaMapSection({
 
   // Combine core Nepal POPs + any extra recognized Nepal cities added in custom routes
   const activeSites = useMemo(() => {
-    const base = [...NEPAL_MAP_SITES];
+    const base = NEPAL_MAP_SITES.map((site) => {
+      const matched = findRouteForSite(site.id, site.name, routes, NEPAL_MAP_SITES);
+      return matched?.distance ? { ...site, latency: matched.distance } : { ...site };
+    });
     const existingIds = new Set(base.map((s) => s.id));
     for (const row of routes) {
       if (row.siteId && (row.siteId === MAP_HOME.id || existingIds.has(row.siteId))) {
@@ -187,7 +464,7 @@ export default function NepalAsiaMapSection({
           existingIds.add(extra.id);
           base.push({
             ...extra,
-            latency: row.distance || '12–18 ms',
+            latency: row.distance || '6–10 ms',
             upstream: Boolean(row.upstream),
           });
         }
@@ -196,18 +473,46 @@ export default function NepalAsiaMapSection({
     return base.map((s, idx) => buildSiteWithArc(s, idx));
   }, [routes]);
 
+  const tooltipDataMap = useMemo(() => {
+    const map = new Map();
+    const homeRoute = findRouteForSite(MAP_HOME.id, 'kathmandu', routes, activeSites);
+    map.set(MAP_HOME.id, {
+      id: MAP_HOME.id,
+      city: 'Kathmandu',
+      province: MAP_HOME.province,
+      latency: homeRoute?.distance || MAP_HOME.latency,
+      isHome: true,
+    });
+    for (const site of activeSites) {
+      map.set(site.id, {
+        id: site.id,
+        city: site.name,
+        province: site.province,
+        latency: site.latency,
+        isHome: false,
+      });
+    }
+    return map;
+  }, [activeSites, routes]);
+
+  const activeTooltip = activeFocusId ? tooltipDataMap.get(activeFocusId) || null : null;
+
   const activeSitesRef = useRef(activeSites);
   useEffect(() => {
     activeSitesRef.current = activeSites;
   }, [activeSites]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     motionPausedRef.current = motionPaused || suspended;
-  }, [motionPaused, suspended]);
-
-  useEffect(() => {
+    suspendedRef.current = suspended;
     activeSiteRef.current = activeFocusId;
-  }, [activeFocusId]);
+    if (activeFocusId) {
+      syncTooltipRef.current?.(activeFocusId);
+    }
+    if (motionPausedRef.current && !suspendedRef.current) {
+      redrawStaticRef.current?.();
+    }
+  }, [activeFocusId, activeSites, motionPaused, suspended]);
 
   function toggleSiteSelection(id) {
     setSelectedSiteId((curr) => (curr === id ? null : id));
@@ -233,10 +538,48 @@ export default function NepalAsiaMapSection({
     let onScreen = true;
     let rafId = 0;
     let lastPinScreenCoords = [];
+    let lastHitBoxes = [];
+    let lastAnimT = 0;
+    let disposed = false;
+    let manropeFamily = resolveCanvasManropeFamily(cv);
 
     const still =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    function syncTooltipPosition(explicitFocusId) {
+      const tipEl = tooltipRef.current;
+      const stageEl = stageRef.current;
+      const focusId = explicitFocusId || activeSiteRef.current;
+      if (!tipEl || !stageEl || !focusId) return;
+      const pin = lastPinScreenCoords.find((p) => p.id === focusId);
+      if (!pin) return;
+
+      const stageW = stageEl.clientWidth;
+      const stageH = stageEl.clientHeight;
+      const tipW = tipEl.offsetWidth || 164;
+      const tipH = tipEl.offsetHeight || 52;
+      const pinX = cv.offsetLeft + pin.x;
+      const pinY = cv.offsetTop + pin.y;
+
+      const pad = 8;
+      const left = Math.max(
+        pad,
+        Math.min(stageW - tipW - pad, pinX - tipW * 0.5)
+      );
+      const preferBelow = focusId === MAP_HOME.id || pinY - tipH - 14 < pad;
+      let top = preferBelow ? pinY + 16 : pinY - tipH - 14;
+      if (preferBelow && top + tipH > stageH - pad) {
+        top = pinY - tipH - 14;
+      }
+      top = Math.max(pad, Math.min(stageH - tipH - pad, top));
+
+      tipEl.style.left = `${left.toFixed(1)}px`;
+      tipEl.style.top = `${top.toFixed(1)}px`;
+      tipEl.style.opacity = '1';
+    }
+
+    syncTooltipRef.current = syncTooltipPosition;
 
     function size() {
       const r = cv.getBoundingClientRect();
@@ -250,7 +593,12 @@ export default function NepalAsiaMapSection({
       cy = H * 0.49;
     }
 
-    const resizeObs = new ResizeObserver(size);
+    const resizeObs = new ResizeObserver(() => {
+      size();
+      if (still || motionPausedRef.current) {
+        drawFrame(lastAnimT);
+      }
+    });
     resizeObs.observe(cv);
     size();
 
@@ -310,9 +658,11 @@ export default function NepalAsiaMapSection({
 
       const paused = still || motionPausedRef.current;
       const animT = paused ? 0 : t;
+      lastAnimT = animT;
       const sites = activeSitesRef.current;
       const highlightedId = activeSiteRef.current;
       const project = createProjector(yaw, pitch);
+      const isCompact = W < 450;
 
       // 1. Subtle 3D tilted coordinate base grid under Nepal only
       ctx.lineWidth = 0.7;
@@ -421,38 +771,33 @@ export default function NepalAsiaMapSection({
         ctx.fillRect(dp[0] - sz * 0.5, dp[1] - sz * 0.5, sz, sz);
       }
 
-      // 6. Crisp glowing outer Nepal border rim
-      drawPolygon(NEPAL_3D_GEO.outerXY, project, SLAB_TOP);
+      // 6. Crisp glowing outer Nepal border rim (lime) & obstacle projection cache
+      const outerTopPts = NEPAL_3D_GEO.outerXY.map((pt) =>
+        project(pt[0], pt[1], SLAB_TOP)
+      );
+      ctx.beginPath();
+      for (let i = 0; i < outerTopPts.length; i++) {
+        if (i === 0) ctx.moveTo(outerTopPts[i][0], outerTopPts[i][1]);
+        else ctx.lineTo(outerTopPts[i][0], outerTopPts[i][1]);
+      }
+      ctx.closePath();
       ctx.lineWidth = 2.0;
       ctx.strokeStyle = 'rgba(219, 255, 128, 0.85)';
       ctx.stroke();
 
-      // 7. 3D Elevated Fiber Arcs & Comet-Tail Pulses strictly inside Nepal
+      const outerTopClosed = [...outerTopPts, outerTopPts[0]];
+      const arcObstacleEntries = [];
+
+      // 7. 3D Elevated Teal Fiber Arcs & Comet-Tail Pulses strictly inside Nepal
       for (const site of sites) {
         const isHighlighted = highlightedId === site.id;
         const dimOthers = Boolean(
           highlightedId && highlightedId !== MAP_HOME.id && !isHighlighted
         );
         const pp = site.arcPts.map((pt) => project(pt[0], pt[1], pt[2]));
+        arcObstacleEntries.push(buildPolylineEntry(pp));
 
-        // Subtle shadow ribbon on Nepal's map surface below the 3D arc
-        ctx.beginPath();
-        for (let i = 0; i < site.arcPts.length; i++) {
-          const spPt = project(
-            site.arcPts[i][0],
-            site.arcPts[i][1],
-            SLAB_TOP + 0.004
-          );
-          if (i === 0) ctx.moveTo(spPt[0], spPt[1]);
-          else ctx.lineTo(spPt[0], spPt[1]);
-        }
-        ctx.lineWidth = isHighlighted ? 1.5 : 0.8;
-        ctx.strokeStyle = isHighlighted
-          ? 'rgba(219, 255, 128, 0.25)'
-          : 'rgba(7, 17, 30, 0.42)';
-        ctx.stroke();
-
-        // Main 3D elevated arc
+        // Main 3D elevated curved teal arc (no duplicating flat grey ground line)
         ctx.beginPath();
         for (let i = 0; i < pp.length; i++) {
           if (i === 0) ctx.moveTo(pp[i][0], pp[i][1]);
@@ -460,7 +805,7 @@ export default function NepalAsiaMapSection({
         }
         ctx.lineWidth = isHighlighted ? 2.4 : 1.45;
         ctx.strokeStyle = isHighlighted
-          ? 'rgba(219, 255, 128, 0.96)'
+          ? 'rgba(104, 227, 224, 0.98)'
           : dimOthers
             ? 'rgba(104, 227, 224, 0.25)'
             : 'rgba(104, 227, 224, 0.72)';
@@ -481,7 +826,7 @@ export default function NepalAsiaMapSection({
           const tx = tp0[0] + (tp1[0] - tp0[0]) * tfr;
           const ty = tp0[1] + (tp1[1] - tp0[1]) * tfr;
           ctx.globalAlpha = (6 - step) * (dimOthers ? 0.06 : 0.15);
-          ctx.fillStyle = isHighlighted ? '#dbff80' : '#68e3e0';
+          ctx.fillStyle = '#68e3e0';
           ctx.beginPath();
           ctx.arc(tx, ty, (2.6 - step * 0.3) * tp0[3], 0, Math.PI * 2);
           ctx.fill();
@@ -500,9 +845,9 @@ export default function NepalAsiaMapSection({
         const gg = ctx.createRadialGradient(px, py, 0, px, py, glowR);
         gg.addColorStop(
           0,
-          isHighlighted ? 'rgba(219, 255, 128, 1)' : 'rgba(219, 255, 128, 0.92)'
+          isHighlighted ? 'rgba(104, 227, 224, 1)' : 'rgba(104, 227, 224, 0.88)'
         );
-        gg.addColorStop(1, 'rgba(219, 255, 128, 0)');
+        gg.addColorStop(1, 'rgba(104, 227, 224, 0)');
         ctx.fillStyle = gg;
         ctx.beginPath();
         ctx.arc(px, py, glowR, 0, Math.PI * 2);
@@ -519,14 +864,38 @@ export default function NepalAsiaMapSection({
           const ringRadius = 0.05 + arrivalPhase * (isHighlighted ? 0.26 : 0.19);
           drawTiltedRing(site.mx, site.my, SLAB_TOP + 0.008, ringRadius, project);
           ctx.strokeStyle = isHighlighted
-            ? `rgba(219, 255, 128, ${(1 - arrivalPhase) * 0.92})`
+            ? `rgba(104, 227, 224, ${(1 - arrivalPhase) * 0.95})`
             : `rgba(104, 227, 224, ${(1 - arrivalPhase) * (dimOthers ? 0.25 : 0.65)})`;
           ctx.lineWidth = isHighlighted ? 1.7 : 1.15;
           ctx.stroke();
         }
       }
 
-      // 8. Exact Site Pins + Clean Borderless Haloed Labels Tightly Beside Dots
+      // 8. Kathmandu Pulse Rings & Crimson Glow (under pins & labels)
+      const homeBase = project(HOME_XY[0], HOME_XY[1], SLAB_TOP + 0.01);
+      const homeTop = project(HOME_XY[0], HOME_XY[1], SLAB_TOP + 0.095);
+      const isHomeHighlighted = highlightedId === MAP_HOME.id;
+
+      drawTiltedRing(HOME_XY[0], HOME_XY[1], SLAB_TOP + 0.008, 0.24, project);
+      ctx.fillStyle = 'rgba(220, 20, 60, 0.35)';
+      ctx.fill();
+
+      const pu = (animT % 2200) / 2200;
+      for (const off of [0, 0.5]) {
+        const q = (pu + off) % 1;
+        drawTiltedRing(
+          HOME_XY[0],
+          HOME_XY[1],
+          SLAB_TOP + 0.012,
+          0.06 + q * 0.38,
+          project
+        );
+        ctx.strokeStyle = `rgba(220, 20, 60, ${(1 - q) * 0.88})`;
+        ctx.lineWidth = 1.9;
+        ctx.stroke();
+      }
+
+      // 9. Exact Site Pins + Collision-Free Manrope Labels & Kathmandu Pill
       const sortedSites = sites
         .map((site) => {
           const base = project(site.mx, site.my, SLAB_TOP + 0.01);
@@ -535,179 +904,253 @@ export default function NepalAsiaMapSection({
         })
         .sort((u, v) => u.depth - v.depth);
 
-      const hitPins = [];
-      const boxes = [];
-      const homeBase = project(HOME_XY[0], HOME_XY[1], SLAB_TOP + 0.01);
-      const homeTop = project(HOME_XY[0], HOME_XY[1], SLAB_TOP + 0.095);
-      hitPins.push({ id: MAP_HOME.id, x: homeBase[0], y: homeBase[1] });
-      boxes.push({
-        owner: MAP_HOME.id,
-        rect: [homeTop[0] - 46, homeTop[1] - 24, 92, 18],
-      });
-      boxes.push({
-        owner: MAP_HOME.id,
-        rect: [homeTop[0] - 8, homeTop[1] - 8, 16, Math.max(16, homeBase[1] - homeTop[1] + 10)],
-      });
-      for (const { site, top } of sortedSites) {
-        boxes.push({
-          owner: site.id,
-          isDot: true,
-          rect: [top[0] - 4.5, top[1] - 4.5, 9, 9],
-        });
-      }
+      const borderOnlyObstacles = [buildPolylineEntry(outerTopClosed)];
+      const strictObstacles = [
+        ...borderOnlyObstacles,
+        ...arcObstacleEntries,
+      ];
 
-      const offsetScale = Math.max(0.85, Math.min(1.0, S / 66));
-      const fontSize = Math.max(9.5, Math.min(12.5, S * 0.16));
-      ctx.font = `700 ${fontSize}px SFMono-Regular, Consolas, monospace`;
-      ctx.textBaseline = 'middle';
+      const dotBoxes = [
+        [homeTop[0] - 5, homeTop[1] - 5, 10, Math.max(10, homeBase[1] - homeTop[1] + 6)],
+        ...sortedSites.map(({ top }) => [top[0] - 4, top[1] - 4, 8, 8]),
+      ];
 
+      const hitPins = [
+        { id: MAP_HOME.id, x: homeTop[0], y: homeTop[1], baseX: homeBase[0], baseY: homeBase[1] },
+      ];
+      const hitBoxes = [];
+      const placedBoxes = [];
+      const placedLeaders = [];
+
+      // Draw all non-Kathmandu white dots & stems first
       for (const { site, base, top } of sortedSites) {
         const isHighlighted = highlightedId === site.id;
-        hitPins.push({ id: site.id, x: base[0], y: base[1] });
+        hitPins.push({
+          id: site.id,
+          x: top[0],
+          y: top[1],
+          baseX: base[0],
+          baseY: base[1],
+        });
 
         // 3D pin stem
         ctx.beginPath();
         ctx.moveTo(base[0], base[1]);
         ctx.lineTo(top[0], top[1]);
         ctx.lineWidth = isHighlighted ? 2.2 : 1.5;
-        ctx.strokeStyle = isHighlighted ? '#dbff80' : '#68e3e0';
+        ctx.strokeStyle = '#68e3e0';
         ctx.stroke();
 
         // Ground shadow ring at exact coordinate
         drawTiltedRing(site.mx, site.my, SLAB_TOP + 0.005, 0.06, project);
         ctx.fillStyle = isHighlighted
-          ? 'rgba(219, 255, 128, 0.38)'
+          ? 'rgba(104, 227, 224, 0.42)'
           : 'rgba(104, 227, 224, 0.25)';
         ctx.fill();
 
-        // Pin head right over exact location
-        const pinR = (isHighlighted ? 4.8 : 3.5) * top[3];
-        ctx.fillStyle = isHighlighted ? '#dbff80' : '#ffffff';
+        // Pin head: white dot (with subtle teal focus ring when highlighted)
+        const pinR = (isHighlighted ? 4.6 : 3.5) * top[3];
+        if (isHighlighted) {
+          ctx.beginPath();
+          ctx.arc(top[0], top[1], pinR + 3, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(104, 227, 224, 0.85)';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#ffffff';
         ctx.beginPath();
         ctx.arc(top[0], top[1], pinR, 0, Math.PI * 2);
         ctx.fill();
         ctx.lineWidth = 1.6;
         ctx.strokeStyle = '#07111e';
         ctx.stroke();
-
-        // Clean borderless haloed city name tightly anchored to the white dot
-        const tw = ctx.measureText(site.name).width;
-        const baseDx = (site.dx ?? 8) * offsetScale;
-        const baseDy = (site.dy ?? -10) * offsetScale;
-        const candidates = [
-          [baseDx, baseDy, site.align || 'start'],
-          [0, -11 * offsetScale, 'center'],
-          [0, 11 * offsetScale, 'center'],
-          [-8 * offsetScale, 6 * offsetScale, 'end'],
-          [8 * offsetScale, 6 * offsetScale, 'start'],
-          [-8 * offsetScale, -8 * offsetScale, 'end'],
-          [8 * offsetScale, -8 * offsetScale, 'start'],
-        ];
-
-        let chosen = candidates[0];
-        let foundCleanSpot = false;
-
-        for (const cand of candidates) {
-          const cxTry = top[0] + cand[0];
-          const cyTry = top[1] + cand[1];
-          const lxTry =
-            cand[2] === 'end'
-              ? cxTry - tw
-              : cand[2] === 'center'
-                ? cxTry - tw * 0.5
-                : cxTry;
-          const outOfBounds =
-            lxTry < 4 ||
-            lxTry + tw > W - 4 ||
-            cyTry - fontSize * 0.5 < 4 ||
-            cyTry + fontSize * 0.5 > H - 4;
-          const collides = boxes.some((b) => {
-            const pad = b.owner === site.id && b.isDot ? 0 : 1.5;
-            return (
-              lxTry - pad < b.rect[0] + b.rect[2] &&
-              lxTry + tw + pad > b.rect[0] &&
-              cyTry - fontSize * 0.5 - pad < b.rect[1] + b.rect[3] &&
-              cyTry + fontSize * 0.5 + pad > b.rect[1]
-            );
-          });
-          if (!outOfBounds && !collides) {
-            chosen = cand;
-            foundCleanSpot = true;
-            break;
-          }
-        }
-
-        if (!foundCleanSpot && !isHighlighted) continue;
-
-        const tx = top[0] + chosen[0];
-        const ty = top[1] + chosen[1];
-        const align = chosen[2];
-        const lx =
-          align === 'end' ? tx - tw : align === 'center' ? tx - tw * 0.5 : tx;
-
-        boxes.push({
-          owner: site.id,
-          rect: [lx - 1.5, ty - fontSize * 0.5 - 1.5, tw + 3, fontSize + 3],
-        });
-
-        ctx.lineWidth = 0.9;
-        ctx.strokeStyle = isHighlighted
-          ? 'rgba(219, 255, 128, 0.85)'
-          : 'rgba(104, 227, 224, 0.52)';
-        ctx.beginPath();
-        ctx.moveTo(top[0], top[1]);
-        ctx.lineTo(top[0] + chosen[0] * 0.72, top[1] + chosen[1] * 0.72);
-        ctx.stroke();
-
-        ctx.textAlign = align;
-        ctx.lineWidth = 3.5;
-        ctx.strokeStyle = 'rgba(7, 17, 30, 0.94)';
-        ctx.strokeText(site.name, tx, ty);
-        ctx.fillStyle = isHighlighted ? '#dbff80' : '#e6f2f6';
-        ctx.fillText(site.name, tx, ty);
       }
 
-      // 9. Kathmandu LD Cloud Core Pulsing 3D Beacon
-      const pu = (animT % 2200) / 2200;
-      for (const off of [0, 0.5]) {
-        const q = (pu + off) % 1;
-        drawTiltedRing(
-          HOME_XY[0],
-          HOME_XY[1],
-          SLAB_TOP + 0.012,
-          0.06 + q * 0.36,
-          project
-        );
-        ctx.strokeStyle = `rgba(219, 255, 128, ${(1 - q) * 0.95})`;
-        ctx.lineWidth = 1.9;
-        ctx.stroke();
-      }
-
-      // Core vertical pillar
+      // Draw Kathmandu core pillar, crimson glow & crimson dot with white 2px ring
       ctx.beginPath();
       ctx.moveTo(homeBase[0], homeBase[1]);
       ctx.lineTo(homeTop[0], homeTop[1]);
-      ctx.lineWidth = 2.6;
-      ctx.strokeStyle = '#dbff80';
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = '#DC143C';
       ctx.stroke();
 
-      ctx.fillStyle = '#dbff80';
+      const homeGlowR = (isHomeHighlighted ? 20 : 16) * homeTop[3];
+      const homeGlow = ctx.createRadialGradient(
+        homeTop[0],
+        homeTop[1],
+        0,
+        homeTop[0],
+        homeTop[1],
+        homeGlowR
+      );
+      homeGlow.addColorStop(0, 'rgba(220, 20, 60, 0.35)');
+      homeGlow.addColorStop(1, 'rgba(220, 20, 60, 0)');
+      ctx.fillStyle = homeGlow;
       ctx.beginPath();
-      ctx.arc(homeTop[0], homeTop[1], 5.4 * homeTop[3], 0, Math.PI * 2);
+      ctx.arc(homeTop[0], homeTop[1], homeGlowR, 0, Math.PI * 2);
+      ctx.fill();
+
+      const homeDotR = (isHomeHighlighted ? 6.0 : 5.2) * homeTop[3];
+      ctx.fillStyle = '#DC143C';
+      ctx.beginPath();
+      ctx.arc(homeTop[0], homeTop[1], homeDotR, 0, Math.PI * 2);
       ctx.fill();
       ctx.lineWidth = 2;
-      ctx.strokeStyle = '#07111e';
+      ctx.strokeStyle = '#ffffff';
       ctx.stroke();
 
-      ctx.font = `800 ${Math.max(10.5, S * 0.175)}px var(--font-manrope), sans-serif`;
+      // Reserve & draw Kathmandu pill label FIRST so no city label overlaps it
+      ctx.font = `700 ${LABEL_FONT_SIZE}px ${manropeFamily}`;
+      ctx.textBaseline = 'middle';
+      const ktmText = MAP_HOME.shortName;
+      const ktmTextW = measureSpacedTextWidth(ctx, ktmText, LABEL_LETTER_SPACING);
+      const pillPadX = 8;
+      const pillW = ktmTextW + pillPadX * 2;
+      const pillH = 20;
+      const ktmPlace = findLabelPlacement({
+        topX: homeTop[0],
+        topY: homeTop[1],
+        boxW: pillW,
+        boxH: pillH,
+        candidates: buildLabelCandidates(MAP_HOME, isCompact),
+        W,
+        H,
+        dotBoxes,
+        placedBoxes,
+        placedLeaders,
+        strictObstacles,
+        borderOnlyObstacles,
+      });
+
+      placedBoxes.push(ktmPlace.rect);
+      placedLeaders.push([homeTop[0], homeTop[1], ktmPlace.anchorX, ktmPlace.anchorY]);
+      hitBoxes.push({ id: MAP_HOME.id, rect: ktmPlace.rect });
+
+      // Thin subtle connector from Kathmandu dot to pill edge
+      const ktmDist = Math.hypot(
+        ktmPlace.anchorX - homeTop[0],
+        ktmPlace.anchorY - homeTop[1]
+      );
+      if (ktmDist > 4) {
+        ctx.beginPath();
+        ctx.moveTo(homeTop[0], homeTop[1]);
+        ctx.lineTo(ktmPlace.anchorX, ktmPlace.anchorY);
+        ctx.lineWidth = isHomeHighlighted ? 1.2 : 0.9;
+        ctx.strokeStyle = 'rgba(220, 20, 60, 0.72)';
+        ctx.stroke();
+      }
+
+      // Draw Kathmandu #DC143C rounded pill + white 700 text
+      ctx.save();
+      ctx.shadowColor = 'rgba(4, 10, 20, 0.55)';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 2;
+      drawRoundedPill(ctx, ktmPlace.lx, ktmPlace.ry, pillW, pillH, pillH * 0.5);
+      ctx.fillStyle = '#DC143C';
+      ctx.fill();
+      ctx.restore();
+
+      ctx.lineWidth = isHomeHighlighted ? 1.5 : 1;
+      ctx.strokeStyle = isHomeHighlighted
+        ? 'rgba(255, 255, 255, 0.92)'
+        : 'rgba(255, 255, 255, 0.25)';
+      drawRoundedPill(ctx, ktmPlace.lx, ktmPlace.ry, pillW, pillH, pillH * 0.5);
+      ctx.stroke();
+
+      ctx.font = `700 ${LABEL_FONT_SIZE}px ${manropeFamily}`;
       ctx.textAlign = 'center';
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = 'rgba(7, 17, 30, 0.95)';
-      ctx.strokeText(MAP_HOME.shortName, homeTop[0], homeTop[1] - 13);
-      ctx.fillStyle = '#dbff80';
-      ctx.fillText(MAP_HOME.shortName, homeTop[0], homeTop[1] - 13);
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#FFFFFF';
+      renderSpacedText(
+        ctx,
+        ktmText,
+        ktmPlace.lx + pillW * 0.5,
+        ktmPlace.ry + pillH * 0.5 + 0.5,
+        'fillText',
+        LABEL_LETTER_SPACING
+      );
+
+      // Draw all other city labels in Manrope 600, 12px, 0.2px tracking, #F1F5F9 + soft dark halo
+      ctx.font = `600 ${LABEL_FONT_SIZE}px ${manropeFamily}`;
+      ctx.textBaseline = 'middle';
+      const labelH = 14;
+
+      for (const { site, top } of sortedSites) {
+        const isHighlighted = highlightedId === site.id;
+        const tw = measureSpacedTextWidth(ctx, site.name, LABEL_LETTER_SPACING);
+        const place = findLabelPlacement({
+          topX: top[0],
+          topY: top[1],
+          boxW: tw,
+          boxH: labelH,
+          candidates: buildLabelCandidates(site, isCompact),
+          W,
+          H,
+          dotBoxes,
+          placedBoxes,
+          placedLeaders,
+          strictObstacles,
+          borderOnlyObstacles,
+        });
+
+        placedBoxes.push(place.rect);
+        placedLeaders.push([top[0], top[1], place.anchorX, place.anchorY]);
+        hitBoxes.push({
+          id: site.id,
+          rect: [place.lx - 3, place.ry - 3, tw + 6, labelH + 6],
+        });
+
+        // Subtle leader line stopping cleanly before the label box
+        const ldx = place.anchorX - top[0];
+        const ldy = place.anchorY - top[1];
+        const lDist = Math.hypot(ldx, ldy);
+        if (lDist > 5) {
+          const stopScale = (lDist - 3) / lDist;
+          ctx.beginPath();
+          ctx.moveTo(top[0], top[1]);
+          ctx.lineTo(top[0] + ldx * stopScale, top[1] + ldy * stopScale);
+          ctx.lineWidth = isHighlighted ? 1.15 : 0.85;
+          ctx.strokeStyle = isHighlighted
+            ? 'rgba(104, 227, 224, 0.92)'
+            : 'rgba(104, 227, 224, 0.48)';
+          ctx.stroke();
+        }
+
+        ctx.textAlign = place.align;
+        ctx.save();
+        ctx.lineJoin = 'round';
+        ctx.miterLimit = 2;
+        ctx.shadowColor = 'rgba(4, 10, 20, 0.9)';
+        ctx.shadowBlur = 4;
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = 1;
+        ctx.lineWidth = 3.2;
+        ctx.strokeStyle = 'rgba(7, 17, 30, 0.88)';
+        renderSpacedText(ctx, site.name, place.tx, place.ty, 'strokeText', LABEL_LETTER_SPACING);
+        ctx.restore();
+
+        ctx.fillStyle = isHighlighted ? '#FFFFFF' : '#F1F5F9';
+        renderSpacedText(ctx, site.name, place.tx, place.ty, 'fillText', LABEL_LETTER_SPACING);
+      }
+
+      if ('letterSpacing' in ctx) {
+        ctx.letterSpacing = '0px';
+      }
 
       lastPinScreenCoords = hitPins;
+      lastHitBoxes = hitBoxes;
+      syncTooltipPosition();
+    }
+
+    redrawStaticRef.current = () => drawFrame(lastAnimT);
+
+    if (typeof document !== 'undefined' && document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        if (disposed) return;
+        manropeFamily = resolveCanvasManropeFamily(cv);
+        drawFrame(lastAnimT);
+      });
     }
 
     function hitTestPin(clientX, clientY, maxRadius = 22) {
@@ -717,13 +1160,23 @@ export default function NepalAsiaMapSection({
       let bestId = null;
       let bestDist = maxRadius;
       for (const pin of lastPinScreenCoords) {
-        const d = Math.hypot(pin.x - x, pin.y - y);
+        const dTop = Math.hypot(pin.x - x, pin.y - y);
+        const dBase = Math.hypot(pin.baseX - x, pin.baseY - y);
+        const d = Math.min(dTop, dBase);
         if (d < bestDist) {
           bestDist = d;
           bestId = pin.id;
         }
       }
-      return bestId;
+      if (bestId) return bestId;
+      for (let i = lastHitBoxes.length - 1; i >= 0; i--) {
+        const box = lastHitBoxes[i];
+        const [bx, by, bw, bh] = box.rect;
+        if (x >= bx && x <= bx + bw && y >= by && y <= by + bh) {
+          return box.id;
+        }
+      }
+      return null;
     }
 
     function updateHover(clientX, clientY) {
@@ -772,6 +1225,8 @@ export default function NepalAsiaMapSection({
         const tappedId = hitTestPin(e.clientX, e.clientY, 26);
         if (tappedId) {
           toggleSiteSelection(tappedId);
+        } else {
+          setSelectedSiteId(null);
         }
       }
     }
@@ -809,6 +1264,7 @@ export default function NepalAsiaMapSection({
     rafId = requestAnimationFrame(loop);
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(rafId);
       resizeObs.disconnect();
       visObs.disconnect();
@@ -817,6 +1273,8 @@ export default function NepalAsiaMapSection({
       cv.removeEventListener('pointerup', onPointerUp);
       cv.removeEventListener('pointercancel', onPointerUp);
       cv.removeEventListener('pointerleave', onPointerLeave);
+      syncTooltipRef.current = null;
+      redrawStaticRef.current = null;
     };
   }, []);
 
@@ -836,8 +1294,8 @@ export default function NepalAsiaMapSection({
               Hosted inside LD Cloud Core in Bishalnagar, Kathmandu — keeping
               traffic inside Nepal with carrier-neutral, BGP-ready multi-ISP
               peering, 10G/40G capable uplinks, and IPv4/IPv6 dual-stack routing.
-              Packages arrive in 12–18ms average domestic latency under a 99.99%
-              Uptime SLA without crossing overseas hops.
+              Packages arrive in 6–10ms average domestic latency without crossing
+              overseas hops.
             </p>
 
             {/* Authentic Infrastructure Facts from https://ldcloudnp.com/ */}
@@ -955,24 +1413,38 @@ export default function NepalAsiaMapSection({
             data-reveal="up"
             style={{ '--reveal-delay': '120ms' }}
           >
-            <div className="nepal-map-stage">
+            <div ref={stageRef} className="nepal-map-stage">
               <canvas
                 ref={canvasRef}
                 className="globe-canvas"
                 role="img"
                 aria-label="Interactive 3D relief map of Nepal centered on LD Cloud Core in Bishalnagar, Kathmandu, showing exact city locations including Janakpur, Biratnagar, Birgunj, Butwal, Chitwan, Pokhara, and Nepalgunj with live fiber route animations"
               />
+              {activeTooltip ? (
+                <div
+                  ref={tooltipRef}
+                  className={`nepal-map-tooltip${activeTooltip.isHome ? ' is-home' : ''}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  <div className="nepal-map-tooltip-head">
+                    <span className="nepal-map-tooltip-city">{activeTooltip.city}</span>
+                    <span className="nepal-map-tooltip-latency">{activeTooltip.latency}</span>
+                  </div>
+                  <div className="nepal-map-tooltip-province">{activeTooltip.province}</div>
+                </div>
+              ) : null}
             </div>
             <figcaption className="asia-map-caption">
               <span>
-                <i className="k-lime" />
+                <i className="k-crimson" />
                 LD Cloud Core · Bishalnagar, Kathmandu
               </span>
               <span>
                 <i className="k-ice" />
-                Exact Nepal POPs &amp; domestic fiber arcs (12–18ms)
+                Exact Nepal POPs &amp; domestic fiber arcs (6–10ms)
               </span>
-              <span className="hint">Drag to tilt · Hover pins</span>
+              <span className="hint">Drag to tilt · Hover or tap pins</span>
             </figcaption>
           </figure>
         </div>

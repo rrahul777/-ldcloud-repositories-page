@@ -109,12 +109,12 @@ export default function AdminRouteModal({
 
           <div className="field-grid">
             <div className="field">
-              <label htmlFor="route-distance-input">Latency / SLA *</label>
+              <label htmlFor="route-distance-input">Latency *</label>
               <input
                 id="route-distance-input"
                 type="text"
                 required
-                placeholder="e.g., 12–16 ms or 99.99% SLA"
+                placeholder="e.g., 6–10 ms"
                 value={form.distance}
                 onChange={(e) => {
                   setForm((p) => ({ ...p, distance: e.target.value }));
@@ -149,7 +149,7 @@ export default function AdminRouteModal({
                 setForm((p) => ({ ...p, upstream: e.target.checked }))
               }
             />
-            <span>Highlight as BGP / Core SLA route (amber accent)</span>
+            <span>Highlight as BGP / Core route (amber accent)</span>
           </label>
 
           <div className="modal-actions">
