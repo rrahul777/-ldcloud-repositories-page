@@ -1,0 +1,46 @@
+/* ==========================================================================
+   DESIGN TOKENS — Extracted directly from http://163.128.128.206:3000/
+   ==========================================================================
+   Matched tokens from LD Cloud's production stylesheet:
+   - Surfaces: --night (#07111e), --night2 (#101e2e), --paper (#f4f6f3), #ffffff
+   - Text: --ink (#122235), --muted (#5c6a78), --white (#f8faf7)
+   - Borders: --line (#d8dfdc)
+   - Accents: --lime (#dbff80), --ice (#68e3e0), --blue (#456bff / #244fe7)
+   - Motion & Layout: --max (1260px), --ease (cubic-bezier(.2,.8,.2,1))
+   ========================================================================== */
+
+:root {
+  --night: #07111e;
+  --night2: #101e2e;
+  --footer-bg: #0b1725;
+  --dialog-bg: #0e1f2e;
+  --ink: #122235;
+  --muted: #5c6a78;
+  --dark-muted: #9dabbc;
+  --paper: #f4f6f3;
+  --surface: #ffffff;
+  --line: #d8dfdc;
+  --input-line: #ced8d0;
+  --dark-line: rgba(255, 255, 255, 0.12);
+  --ice: #68e3e0;
+  --lime: #dbff80;
+  --lime-hover: #c9f465;
+  --blue: #456bff;
+  --featured-blue: #244fe7;
+  --white: #f8faf7;
+
+  --max: 1260px;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --shadow-card: 0 20px 45px #0c213612;
+  --shadow-modal: 0 35px 100px #0008;
+
+  --font-sans: var(--font-manrope), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+
+  --radius-btn: 7px;
+  --radius-input: 6px;
+  --radius-card: 14px;
+  --radius-compact: 11px;
+  --radius-modal: 16px;
+  --radius-pill: 30px;
+}

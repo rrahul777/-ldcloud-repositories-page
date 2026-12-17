@@ -1,0 +1,17 @@
+{
+  "name": "ldcloud-repositories-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone frontend-only Next.js (MVC) application for LD Cloud public Linux package repositories.",
+  "scripts": {
+    "dev": "next dev -H 0.0.0.0 -p 5175",
+    "build": "next build",
+    "preview": "node scripts/preview-server.mjs",
+    "start": "node scripts/preview-server.mjs"
+  },
+  "dependencies": {
+    "next": "^16.5.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  }
+}
