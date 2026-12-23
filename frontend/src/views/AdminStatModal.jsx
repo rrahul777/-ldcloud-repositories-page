@@ -29,6 +29,7 @@ export default function AdminStatModal({
 }) {
   const [form, setForm] = useState(EMPTY_STAT);
   const [errorMessage, setErrorMessage] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -44,6 +45,7 @@ export default function AdminStatModal({
       setForm(EMPTY_STAT);
     }
     setErrorMessage('');
+    setIsSaving(false);
   }, [isOpen, editingStat]);
 
   if (!isOpen) return null;
@@ -51,11 +53,20 @@ export default function AdminStatModal({
   const isEditing = Boolean(editingStat);
   const isDynamicKind = form.kind !== 'fixed';
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
-    const res = onSave(form);
-    if (!res.ok) {
-      setErrorMessage(res.error || 'Please check the metric fields.');
+    if (isSaving) return;
+    setIsSaving(true);
+    setErrorMessage('');
+    try {
+      const res = await onSave(form);
+      if (!res?.ok) {
+        setErrorMessage(res?.error || 'Please check the metric fields.');
+      }
+    } catch {
+      setErrorMessage('Failed to save metric card.');
+    } finally {
+      setIsSaving(false);
     }
   }
 
@@ -66,7 +77,7 @@ export default function AdminStatModal({
       aria-modal="true"
       aria-labelledby="stat-modal-title"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (!isSaving && event.target === event.currentTarget) onClose();
       }}
     >
       <div className="modal-panel modal-panel-sm">
@@ -83,6 +94,7 @@ export default function AdminStatModal({
             type="button"
             className="modal-close"
             onClick={onClose}
+            disabled={isSaving}
             aria-label="Close metric modal"
           >
             ✕
@@ -104,6 +116,7 @@ export default function AdminStatModal({
               required
               placeholder="e.g., Network, Bandwidth, Mirrors"
               value={form.label}
+              disabled={isSaving}
               onChange={(e) => {
                 setForm((p) => ({ ...p, label: e.target.value }));
                 if (errorMessage) setErrorMessage('');
@@ -116,6 +129,7 @@ export default function AdminStatModal({
             <select
               id="stat-kind-select"
               value={form.kind}
+              disabled={isSaving}
               onChange={(e) => {
                 setForm((p) => ({ ...p, kind: e.target.value }));
                 if (errorMessage) setErrorMessage('');
@@ -139,6 +153,7 @@ export default function AdminStatModal({
                   required
                   placeholder="e.g., 10 or Daily"
                   value={form.fixedValue}
+                  disabled={isSaving}
                   onChange={(e) => {
                     setForm((p) => ({ ...p, fixedValue: e.target.value }));
                     if (errorMessage) setErrorMessage('');
@@ -152,6 +167,7 @@ export default function AdminStatModal({
                   type="text"
                   placeholder="e.g., Gbps, ms, TB"
                   value={form.unit}
+                  disabled={isSaving}
                   onChange={(e) => setForm((p) => ({ ...p, unit: e.target.value }))}
                 />
               </div>
@@ -164,6 +180,7 @@ export default function AdminStatModal({
                 type="text"
                 placeholder="Auto-calculated live from repositories"
                 value={form.unit}
+                disabled={isSaving}
                 onChange={(e) => setForm((p) => ({ ...p, unit: e.target.value }))}
               />
             </div>
@@ -176,20 +193,27 @@ export default function AdminStatModal({
               type="text"
               placeholder="e.g., Carrier-neutral BGP uplink"
               value={form.note}
+              disabled={isSaving}
               onChange={(e) => setForm((p) => ({ ...p, note: e.target.value }))}
             />
           </div>
 
           <div className="modal-actions">
-            <button type="button" className="btn ghost compact" onClick={onClose}>
+            <button
+              type="button"
+              className="btn ghost compact"
+              onClick={onClose}
+              disabled={isSaving}
+            >
               Cancel
             </button>
             <button
               type="submit"
               id="stat-save-btn"
               className="btn lime compact"
+              disabled={isSaving}
             >
-              {isEditing ? 'Save Changes' : 'Add Stat Card'}
+              {isSaving ? 'Saving...' : 'Save & Publish'}
               <ArrowUpRightIcon small />
             </button>
           </div>

@@ -4,9 +4,9 @@
  * =============================================================================
  *
  * Connects user actions (search, filter, clipboard copy, detail view, motion
- * toggle), Admin authentication (`models/authModel.js`), and Admin-only CRUD
- * actions (repositories, hero stat cards, Nepal network routes, table view)
- * cleanly to the persistence layer.
+ * toggle), server-backed Admin authentication (`models/authModel.js`), and
+ * Admin CRUD mutations (`models/repositoryModel.js`, `models/asiaMapData.js`)
+ * directly to the Express + MongoDB REST API.
  */
 
 'use client';
@@ -19,10 +19,14 @@ import {
 } from '@/models/authModel';
 import {
   INITIAL_DISTANCE_ROWS,
+  LDCLOUD_FACILITY_FACTS,
+  createFacilityFact,
   createRouteRow,
+  deleteFacilityFact,
   deleteRouteRow,
-  getRoutesRows,
+  resetFacilityFacts,
   resetRoutesRows,
+  updateFacilityFact,
   updateRouteRow,
 } from '@/models/asiaMapData';
 import {
@@ -32,14 +36,34 @@ import {
   createStatCard,
   deleteRepository,
   deleteStatCard,
+  fetchCatalog,
   filterRepositories,
-  getRepositories,
-  getStatsCards,
   resetRepositories,
   resetStatsCards,
   updateRepository,
   updateStatCard,
 } from '@/models/repositoryModel';
+
+/**
+ * Compare two collections ignoring MongoDB metadata fields (`order`, `createdAt`, `updatedAt`).
+ */
+function collectionsMatch(currentList, defaultList, fields) {
+  if (!Array.isArray(currentList) || currentList.length !== defaultList.length) {
+    return false;
+  }
+  return currentList.every((item, idx) => {
+    const def = defaultList[idx];
+    if (!item || !def) return false;
+    return fields.every((field) => {
+      const a = item[field];
+      const b = def[field];
+      if (Array.isArray(a) || Array.isArray(b)) {
+        return JSON.stringify(a || []) === JSON.stringify(b || []);
+      }
+      return (a ?? '') === (b ?? '');
+    });
+  });
+}
 
 /**
  * Copy a string to the clipboard with a fallback textarea for restricted contexts.
@@ -78,9 +102,6 @@ export function validateRepositoryForm(form) {
   if (!form.name || !form.name.trim()) {
     return 'Please enter a repository name (e.g., Fedora or Arch Linux).';
   }
-  if (!form.category || !form.category.trim()) {
-    return 'Please enter or select a category / tag.';
-  }
   if (!form.description || !form.description.trim()) {
     return 'Please provide a short description for the repository card.';
   }
@@ -105,10 +126,12 @@ export function useRepositoryController({ adminMode = false } = {}) {
   const [repositories, setRepositories] = useState(INITIAL_REPOSITORIES);
   const [statsCards, setStatsCards] = useState(INITIAL_STATS_CARDS);
   const [routes, setRoutes] = useState(INITIAL_DISTANCE_ROWS);
+  const [facts, setFacts] = useState(LDCLOUD_FACILITY_FACTS);
+  const [catalogUpdatedAt, setCatalogUpdatedAt] = useState('');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState('all');
-  const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table' (Admin can toggle)
+  const [viewMode, setViewMode] = useState('cards');
 
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -121,6 +144,9 @@ export function useRepositoryController({ adminMode = false } = {}) {
   const [isRouteModalOpen, setIsRouteModalOpen] = useState(false);
   const [editingRoute, setEditingRoute] = useState(null);
 
+  const [isFactModalOpen, setIsFactModalOpen] = useState(false);
+  const [editingFact, setEditingFact] = useState(null);
+
   const [copiedKey, setCopiedKey] = useState(null);
   const [toastMessage, setToastMessage] = useState('');
   const [toastVisible, setToastVisible] = useState(false);
@@ -130,28 +156,67 @@ export function useRepositoryController({ adminMode = false } = {}) {
   const toastTimerRef = useRef(null);
   const searchInputRef = useRef(null);
 
-  useEffect(() => {
-    setAdminSession(adminMode ? getAdminSession() : null);
-    setAuthReady(true);
-    setRepositories(getRepositories());
-    setStatsCards(getStatsCards());
-    setRoutes(getRoutesRows());
-  }, [adminMode]);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    };
-  }, []);
-
   const showToast = useCallback((message) => {
     setToastMessage(message);
     setToastVisible(true);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => {
       setToastVisible(false);
-    }, 1800);
+    }, 2200);
+  }, []);
+
+  const syncFromCatalog = useCallback((catalog) => {
+    if (!catalog?.ok) return;
+    if (Array.isArray(catalog.repositories)) {
+      setRepositories(catalog.repositories);
+    }
+    if (Array.isArray(catalog.stats)) {
+      setStatsCards(catalog.stats);
+    }
+    if (Array.isArray(catalog.routes)) {
+      setRoutes(catalog.routes);
+    }
+    if (Array.isArray(catalog.facts) && catalog.facts.length > 0) {
+      setFacts(catalog.facts);
+    }
+    if (catalog.updatedAt) {
+      setCatalogUpdatedAt(catalog.updatedAt);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadInitialState() {
+      const [sessionResult, catalogResult] = await Promise.all([
+        adminMode ? getAdminSession() : Promise.resolve(null),
+        fetchCatalog(),
+      ]);
+
+      if (cancelled) return;
+
+      setAdminSession(sessionResult);
+      setAuthReady(true);
+
+      if (catalogResult.ok) {
+        syncFromCatalog(catalogResult);
+      } else if (adminMode) {
+        showToast(catalogResult.error || 'Failed to sync with backend database');
+      }
+    }
+
+    loadInitialState();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [adminMode, showToast, syncFromCatalog]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
   }, []);
 
   const handleCopy = useCallback(
@@ -181,21 +246,27 @@ export function useRepositoryController({ adminMode = false } = {}) {
   }, []);
 
   const handleLogin = useCallback(
-    (email, password) => {
-      const result = authenticateAdmin(email, password);
+    async (email, password) => {
+      const result = await authenticateAdmin(email, password);
       if (!result.ok) {
         return { ok: false, error: result.error };
       }
       setAdminSession(result.session);
       setIsLoginModalOpen(false);
+
+      const latest = await fetchCatalog();
+      if (latest.ok) {
+        syncFromCatalog(latest);
+      }
+
       showToast(`Signed in as Admin (${result.session.email})`);
       return { ok: true, session: result.session };
     },
-    [showToast]
+    [showToast, syncFromCatalog]
   );
 
-  const handleLogout = useCallback(() => {
-    clearAdminSession();
+  const handleLogout = useCallback(async () => {
+    await clearAdminSession();
     setAdminSession(null);
     setViewMode('cards');
     setIsAddModalOpen(false);
@@ -204,6 +275,8 @@ export function useRepositoryController({ adminMode = false } = {}) {
     setEditingStat(null);
     setIsRouteModalOpen(false);
     setEditingRoute(null);
+    setIsFactModalOpen(false);
+    setEditingFact(null);
     setActiveFilter((curr) => (curr === 'custom' ? 'all' : curr));
     showToast('Signed out — public read-only view restored');
   }, [showToast]);
@@ -241,7 +314,7 @@ export function useRepositoryController({ adminMode = false } = {}) {
   }, []);
 
   const handleSaveRepository = useCallback(
-    (formInput) => {
+    async (formInput) => {
       if (!isAdmin) {
         return { ok: false, error: 'Admin authentication required.' };
       }
@@ -252,58 +325,68 @@ export function useRepositoryController({ adminMode = false } = {}) {
       }
 
       if (editingRepo) {
-        const { updatedItem, repositories: updatedList } = updateRepository(
-          editingRepo.id,
-          formInput,
-          repositories
-        );
-        setRepositories(updatedList);
+        const res = await updateRepository(editingRepo.id, formInput);
+        if (!res.ok) {
+          return { ok: false, error: res.error };
+        }
+        setRepositories(res.repositories);
         setIsAddModalOpen(false);
         setEditingRepo(null);
-        if (updatedItem) {
-          showToast(`Updated ${updatedItem.name}`);
-        }
-        return { ok: true, created: updatedItem };
+        showToast('Saved — live for all users');
+        return { ok: true, created: res.updatedItem };
       }
 
-      const { created, repositories: updated } = createRepository(formInput, repositories);
-      setRepositories(updated);
+      const res = await createRepository(formInput);
+      if (!res.ok) {
+        return { ok: false, error: res.error };
+      }
+      setRepositories(res.repositories);
       setActiveFilter('all');
       setSearchQuery('');
       setIsAddModalOpen(false);
       setEditingRepo(null);
-      showToast(`Added ${created.name} — ${updated.length} Repositories active`);
-      return { ok: true, created };
+      showToast('Saved — live for all users');
+      return { ok: true, created: res.created };
     },
-    [isAdmin, editingRepo, repositories, showToast]
+    [isAdmin, editingRepo, showToast]
   );
 
   const handleDeleteRepository = useCallback(
-    (id) => {
+    async (id) => {
       if (!isAdmin) return;
       const target = repositories.find((r) => r.id === id);
-      const updated = deleteRepository(id, repositories);
-      setRepositories(updated);
+      const res = await deleteRepository(id);
+      if (!res.ok) {
+        showToast(res.error || 'Failed to remove repository');
+        return;
+      }
+      setRepositories(res.repositories);
       if (selectedRepo && selectedRepo.id === id) {
         setSelectedRepo(null);
       }
-      if (target) {
-        showToast(`Removed ${target.name}`);
-      }
+      showToast(
+        target
+          ? `Removed ${target.name} — live for all users`
+          : 'Saved — live for all users'
+      );
     },
     [isAdmin, repositories, selectedRepo, showToast]
   );
 
-  const handleResetRepositories = useCallback(() => {
+  const handleResetRepositories = useCallback(async () => {
     if (!isAdmin) return;
-    const defaults = resetRepositories();
-    setRepositories(defaults);
+    const res = await resetRepositories();
+    if (!res.ok) {
+      showToast(res.error || 'Failed to reset repositories');
+      return;
+    }
+    setRepositories(res.repositories);
     setSearchQuery('');
     setActiveFilter('all');
     setSelectedRepo(null);
     setIsAddModalOpen(false);
     setEditingRepo(null);
-    showToast('Reset catalog to 6 default Repositories');
+    showToast('Reset catalog to 6 defaults — live for all users');
   }, [isAdmin, showToast]);
 
   // ---------------------------------------------------------------------------
@@ -330,7 +413,7 @@ export function useRepositoryController({ adminMode = false } = {}) {
   }, []);
 
   const handleSaveStat = useCallback(
-    (formInput) => {
+    async (formInput) => {
       if (!isAdmin) return { ok: false, error: 'Admin authentication required.' };
       if (!formInput.label || !formInput.label.trim()) {
         return { ok: false, error: 'Please enter a metric label (e.g., Bandwidth or Network).' };
@@ -340,43 +423,62 @@ export function useRepositoryController({ adminMode = false } = {}) {
       }
 
       if (editingStat) {
-        const updated = updateStatCard(editingStat.id, formInput, statsCards);
-        setStatsCards(updated);
+        const res = await updateStatCard(editingStat.id, formInput);
+        if (!res.ok) {
+          return { ok: false, error: res.error };
+        }
+        setStatsCards(res.cards);
         setIsStatModalOpen(false);
         setEditingStat(null);
-        showToast(`Updated metric: ${formInput.label.trim()}`);
+        showToast('Saved — live for all users');
         return { ok: true };
       }
 
-      const { created, cards } = createStatCard(formInput, statsCards);
-      setStatsCards(cards);
+      const res = await createStatCard(formInput);
+      if (!res.ok) {
+        return { ok: false, error: res.error };
+      }
+      setStatsCards(res.cards);
       setIsStatModalOpen(false);
       setEditingStat(null);
-      showToast(`Added metric: ${created.label}`);
+      showToast('Saved — live for all users');
       return { ok: true };
     },
-    [isAdmin, editingStat, statsCards, showToast]
+    [isAdmin, editingStat, showToast]
   );
 
   const handleDeleteStat = useCallback(
-    (id) => {
+    async (id) => {
       if (!isAdmin) return;
       if (statsCards.length <= 1) {
         showToast('Keep at least one summary metric card');
         return;
       }
       const target = statsCards.find((s) => s.id === id);
-      const next = deleteStatCard(id, statsCards);
-      setStatsCards(next);
-      if (target) showToast(`Removed metric: ${target.label}`);
+      const res = await deleteStatCard(id);
+      if (!res.ok) {
+        showToast(res.error || 'Failed to remove metric');
+        return;
+      }
+      setStatsCards(res.cards);
+      showToast(
+        target
+          ? `Removed metric: ${target.label} — live for all users`
+          : 'Saved — live for all users'
+      );
     },
     [isAdmin, statsCards, showToast]
   );
 
-  const handleResetStats = useCallback(() => {
+  const handleResetStats = useCallback(async () => {
     if (!isAdmin) return;
-    setStatsCards(resetStatsCards());
-    showToast('Reset summary cards to default');
+    const res = await resetStatsCards();
+    if (!res.ok) {
+      showToast(res.error || 'Failed to reset summary metrics');
+      return;
+    }
+    setStatsCards(res.cards);
+    showToast('Reset summary cards — live for all users');
   }, [isAdmin, showToast]);
 
   // ---------------------------------------------------------------------------
@@ -403,7 +505,7 @@ export function useRepositoryController({ adminMode = false } = {}) {
   }, []);
 
   const handleSaveRoute = useCallback(
-    (formInput) => {
+    async (formInput) => {
       if (!isAdmin) return { ok: false, error: 'Admin authentication required.' };
       if (!formInput.city || !formInput.city.trim()) {
         return { ok: false, error: 'Please enter a route / POP name (e.g., Dharan POP).' };
@@ -413,43 +515,154 @@ export function useRepositoryController({ adminMode = false } = {}) {
       }
 
       if (editingRoute) {
-        const next = updateRouteRow(editingRoute.id, formInput, routes);
-        setRoutes(next);
+        const res = await updateRouteRow(editingRoute.id, formInput);
+        if (!res.ok) {
+          return { ok: false, error: res.error };
+        }
+        setRoutes(res.rows);
         setIsRouteModalOpen(false);
         setEditingRoute(null);
-        showToast(`Updated route: ${formInput.city.trim()}`);
+        showToast('Saved — live for all users');
         return { ok: true };
       }
 
-      const { created, rows } = createRouteRow(formInput, routes);
-      setRoutes(rows);
+      const res = await createRouteRow(formInput);
+      if (!res.ok) {
+        return { ok: false, error: res.error };
+      }
+      setRoutes(res.rows);
       setIsRouteModalOpen(false);
       setEditingRoute(null);
-      showToast(`Added route: ${created.city}`);
+      showToast('Saved — live for all users');
       return { ok: true };
     },
-    [isAdmin, editingRoute, routes, showToast]
+    [isAdmin, editingRoute, showToast]
   );
 
   const handleDeleteRoute = useCallback(
-    (id) => {
+    async (id) => {
       if (!isAdmin) return;
       if (routes.length <= 1) {
         showToast('Keep at least one Nepal route row');
         return;
       }
       const target = routes.find((r) => r.id === id);
-      const next = deleteRouteRow(id, routes);
-      setRoutes(next);
-      if (target) showToast(`Removed route: ${target.city}`);
+      const res = await deleteRouteRow(id);
+      if (!res.ok) {
+        showToast(res.error || 'Failed to remove route');
+        return;
+      }
+      setRoutes(res.rows);
+      showToast(
+        target
+          ? `Removed route: ${target.city} — live for all users`
+          : 'Saved — live for all users'
+      );
     },
     [isAdmin, routes, showToast]
   );
 
-  const handleResetRoutes = useCallback(() => {
+  const handleResetRoutes = useCallback(async () => {
     if (!isAdmin) return;
-    setRoutes(resetRoutesRows());
-    showToast('Reset Nepal routes to LD Cloud defaults');
+    const res = await resetRoutesRows();
+    if (!res.ok) {
+      showToast(res.error || 'Failed to reset Nepal routes');
+      return;
+    }
+    setRoutes(res.rows);
+    showToast('Reset Nepal routes — live for all users');
+  }, [isAdmin, showToast]);
+
+  // ---------------------------------------------------------------------------
+  // Central Position Facility Specs handlers (Admin editable & addable)
+  // ---------------------------------------------------------------------------
+  const openAddFactModal = useCallback(() => {
+    if (!isAdmin) return;
+    setEditingFact(null);
+    setIsFactModalOpen(true);
+  }, [isAdmin]);
+
+  const openEditFactModal = useCallback(
+    (fact) => {
+      if (!isAdmin || !fact) return;
+      setEditingFact(fact);
+      setIsFactModalOpen(true);
+    },
+    [isAdmin]
+  );
+
+  const closeFactModal = useCallback(() => {
+    setIsFactModalOpen(false);
+    setEditingFact(null);
+  }, []);
+
+  const handleSaveFact = useCallback(
+    async (formInput) => {
+      if (!isAdmin) return { ok: false, error: 'Admin authentication required.' };
+      if (!formInput.label || !formInput.label.trim()) {
+        return { ok: false, error: 'Please enter a specification label (e.g., Core Facility).' };
+      }
+      if (!formInput.value || !formInput.value.trim()) {
+        return { ok: false, error: 'Please enter a specification value (e.g., Bishalnagar, Kathmandu).' };
+      }
+
+      if (editingFact) {
+        const res = await updateFacilityFact(editingFact.id, formInput);
+        if (!res.ok) {
+          return { ok: false, error: res.error };
+        }
+        setFacts(res.facts);
+        setIsFactModalOpen(false);
+        setEditingFact(null);
+        showToast('Saved — live for all users');
+        return { ok: true };
+      }
+
+      const res = await createFacilityFact(formInput);
+      if (!res.ok) {
+        return { ok: false, error: res.error };
+      }
+      setFacts(res.facts);
+      setIsFactModalOpen(false);
+      setEditingFact(null);
+      showToast('Saved — live for all users');
+      return { ok: true };
+    },
+    [isAdmin, editingFact, showToast]
+  );
+
+  const handleDeleteFact = useCallback(
+    async (id) => {
+      if (!isAdmin) return;
+      if (facts.length <= 1) {
+        showToast('Keep at least one facility specification card');
+        return;
+      }
+      const target = facts.find((f) => f.id === id);
+      const res = await deleteFacilityFact(id);
+      if (!res.ok) {
+        showToast(res.error || 'Failed to remove specification');
+        return;
+      }
+      setFacts(res.facts);
+      showToast(
+        target
+          ? `Removed spec: ${target.label} — live for all users`
+          : 'Saved — live for all users'
+      );
+    },
+    [isAdmin, facts, showToast]
+  );
+
+  const handleResetFacts = useCallback(async () => {
+    if (!isAdmin) return;
+    const res = await resetFacilityFacts();
+    if (!res.ok) {
+      showToast(res.error || 'Failed to reset facility specs');
+      return;
+    }
+    setFacts(res.facts);
+    showToast('Reset facility specs — live for all users');
   }, [isAdmin, showToast]);
 
   // ---------------------------------------------------------------------------
@@ -482,6 +695,11 @@ export function useRepositoryController({ adminMode = false } = {}) {
           setEditingRoute(null);
           return;
         }
+        if (isFactModalOpen) {
+          setIsFactModalOpen(false);
+          setEditingFact(null);
+          return;
+        }
         if (isAddModalOpen) {
           setIsAddModalOpen(false);
           setEditingRepo(null);
@@ -498,7 +716,7 @@ export function useRepositoryController({ adminMode = false } = {}) {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isLoginModalOpen, isStatModalOpen, isRouteModalOpen, isAddModalOpen, selectedRepo]);
+  }, [isLoginModalOpen, isStatModalOpen, isRouteModalOpen, isFactModalOpen, isAddModalOpen, selectedRepo]);
 
   const visibleRepositories = useMemo(
     () =>
@@ -514,19 +732,51 @@ export function useRepositoryController({ adminMode = false } = {}) {
     [repositories]
   );
 
-  const hasChangesFromDefault = useMemo(() => {
-    if (repositories.length !== INITIAL_REPOSITORIES.length) return true;
-    return JSON.stringify(repositories) !== JSON.stringify(INITIAL_REPOSITORIES);
-  }, [repositories]);
+  const hasChangesFromDefault = useMemo(
+    () =>
+      !collectionsMatch(repositories, INITIAL_REPOSITORIES, [
+        'id',
+        'name',
+        'badge',
+        'description',
+        'size',
+        'httpsUrl',
+        'protocols',
+        'iconKey',
+        'syncCommand',
+      ]),
+    [repositories]
+  );
 
   const hasStatsChanges = useMemo(
-    () => JSON.stringify(statsCards) !== JSON.stringify(INITIAL_STATS_CARDS),
+    () =>
+      !collectionsMatch(statsCards, INITIAL_STATS_CARDS, [
+        'id',
+        'label',
+        'kind',
+        'fixedValue',
+        'unit',
+        'note',
+      ]),
     [statsCards]
   );
 
   const hasRoutesChanges = useMemo(
-    () => JSON.stringify(routes) !== JSON.stringify(INITIAL_DISTANCE_ROWS),
+    () =>
+      !collectionsMatch(routes, INITIAL_DISTANCE_ROWS, [
+        'id',
+        'city',
+        'siteId',
+        'distance',
+        'barPercent',
+        'upstream',
+      ]),
     [routes]
+  );
+
+  const hasFactsChanges = useMemo(
+    () => !collectionsMatch(facts, LDCLOUD_FACILITY_FACTS, ['id', 'label', 'value']),
+    [facts]
   );
 
   return {
@@ -537,10 +787,13 @@ export function useRepositoryController({ adminMode = false } = {}) {
     visibleRepositories,
     statsCards,
     routes,
+    facts,
+    catalogUpdatedAt,
     customCount,
     hasChangesFromDefault,
     hasStatsChanges,
     hasRoutesChanges,
+    hasFactsChanges,
     searchQuery,
     activeFilter,
     viewMode: isAdmin ? viewMode : 'cards',
@@ -552,6 +805,8 @@ export function useRepositoryController({ adminMode = false } = {}) {
     editingStat,
     isRouteModalOpen,
     editingRoute,
+    isFactModalOpen,
+    editingFact,
     copiedKey,
     toastMessage,
     toastVisible,
@@ -586,6 +841,12 @@ export function useRepositoryController({ adminMode = false } = {}) {
     handleSaveRoute,
     handleDeleteRoute,
     handleResetRoutes,
+    openAddFactModal,
+    openEditFactModal,
+    closeFactModal,
+    handleSaveFact,
+    handleDeleteFact,
+    handleResetFacts,
     toggleMotionPaused,
   };
 }

@@ -68,7 +68,7 @@ export default function RepositoryDetailModal({
               <RepositoryIcon iconKey={repository.iconKey} />
             </div>
             <div>
-              <div className="kicker">{repository.category}</div>
+              <div className="kicker">REPOSITORY SETUP &amp; ENDPOINTS</div>
               <h3 id="detail-repo-title">{repository.name}</h3>
             </div>
           </div>

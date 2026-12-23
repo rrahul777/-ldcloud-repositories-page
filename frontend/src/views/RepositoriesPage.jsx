@@ -22,6 +22,7 @@ import {
 import { useRepositoryController } from '@/controllers/repositoryController';
 import { useScrollReveal } from '@/controllers/scrollRevealController';
 import AddRepositoryModal from '@/views/AddRepositoryModal';
+import AdminFactModal from '@/views/AdminFactModal';
 import AdminRepositoryTable from '@/views/AdminRepositoryTable';
 import AdminRouteModal from '@/views/AdminRouteModal';
 import AdminStatModal from '@/views/AdminStatModal';
@@ -114,10 +115,13 @@ export default function RepositoriesPage({ adminMode = false }) {
     visibleRepositories,
     statsCards,
     routes,
+    facts,
+    catalogUpdatedAt,
     customCount,
     hasChangesFromDefault,
     hasStatsChanges,
     hasRoutesChanges,
+    hasFactsChanges,
     searchQuery,
     activeFilter,
     viewMode,
@@ -129,6 +133,8 @@ export default function RepositoriesPage({ adminMode = false }) {
     editingStat,
     isRouteModalOpen,
     editingRoute,
+    isFactModalOpen,
+    editingFact,
     copiedKey,
     toastMessage,
     toastVisible,
@@ -162,6 +168,12 @@ export default function RepositoriesPage({ adminMode = false }) {
     handleSaveRoute,
     handleDeleteRoute,
     handleResetRoutes,
+    openAddFactModal,
+    openEditFactModal,
+    closeFactModal,
+    handleSaveFact,
+    handleDeleteFact,
+    handleResetFacts,
     toggleMotionPaused,
   } = useRepositoryController({ adminMode });
 
@@ -177,12 +189,13 @@ export default function RepositoriesPage({ adminMode = false }) {
       isAddModalOpen ||
       isStatModalOpen ||
       isRouteModalOpen ||
+      isFactModalOpen ||
       selectedRepo
   );
 
   useScrollReveal({
     motionPaused,
-    dependencyKey: `${repositories.length}-${visibleRepositories.length}-${activeFilter}-${searchQuery}-${viewMode}-${isAdmin}-${statsCards.length}-${routes.length}`,
+    dependencyKey: `${repositories.length}-${visibleRepositories.length}-${activeFilter}-${searchQuery}-${viewMode}-${isAdmin}-${statsCards.length}-${routes.length}-${facts.length}-${catalogUpdatedAt}`,
   });
 
   if (adminMode && !authReady) {
@@ -461,11 +474,17 @@ export default function RepositoriesPage({ adminMode = false }) {
           suspended={anyModalOpen}
           isAdmin={isAdmin}
           routes={routes}
+          facts={facts}
           hasRoutesChanges={hasRoutesChanges}
+          hasFactsChanges={hasFactsChanges}
           onAddRoute={openAddRouteModal}
           onEditRoute={openEditRouteModal}
           onDeleteRoute={handleDeleteRoute}
           onResetRoutes={handleResetRoutes}
+          onAddFact={openAddFactModal}
+          onEditFact={openEditFactModal}
+          onDeleteFact={handleDeleteFact}
+          onResetFacts={handleResetFacts}
         />
 
         {/* Main Repositories Catalog Section */}
@@ -804,6 +823,12 @@ export default function RepositoriesPage({ adminMode = false }) {
             editingRoute={editingRoute}
             onClose={closeRouteModal}
             onSave={handleSaveRoute}
+          />
+          <AdminFactModal
+            isOpen={isFactModalOpen}
+            editingFact={editingFact}
+            onClose={closeFactModal}
+            onSave={handleSaveFact}
           />
         </>
       ) : null}

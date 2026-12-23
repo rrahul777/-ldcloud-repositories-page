@@ -1,33 +1,20 @@
 /**
  * =============================================================================
- * MODEL LAYER: Repository Data, Schema, and Persistence (repositoryModel.js)
+ * MODEL LAYER: Repository & Summary Stats API Model (repositoryModel.js)
  * =============================================================================
  *
- * PLAIN-ENGLISH OVERVIEW (FOR NON-CODERS & BACKEND DEVELOPERS):
- * This file is the single source of truth for all repository data shown on the
- * page. Right now, it holds:
- *   1. The 6 initial real repository cards configured for https://mirror.ldcloudnp.com/
- *   2. Allowed badge, category, icon, and protocol options for the Add form
- *   3. Persistence functions that read/save user-added cards in browser localStorage
- *
- * BACKEND HANDOFF NOTE:
- * When connecting a real database/REST API later, ONLY update the storage methods
- * in this file (getRepositories, createRepository, deleteRepository,
- * resetRepositories). Neither `views/` nor `controllers/` need to change.
+ * Single source of truth for repository schemas, initial fallback display
+ * definitions, metric calculators, and MongoDB-backed REST API calls.
+ * Zero `localStorage` persistence — every read and mutation syncs with the
+ * backend database so edits publish immediately to all users on all devices.
  */
 
-export const STORAGE_KEY = 'ldcloud_repositories_v2';
-export const STATS_STORAGE_KEY = 'ldcloud_mirror_stats_v1';
+import { apiRequest } from '@/models/apiClient';
 
 /**
- * Exact JSON data schema for every repository card.
- * Backend REST endpoints (GET /api/repositories, POST /api/repositories)
- * should return and accept objects matching this structure.
- *
  * @typedef {Object} RepositoryItem
  * @property {string} id - Unique URL-safe slug (e.g. "ubuntu", "almalinux")
  * @property {string} name - Display name of the repository (e.g. "Ubuntu")
- * @property {string} category - Distro family or stack tag (e.g. "Debian / APT")
  * @property {'official'|'public'|'community'} badge - Mirror trust tier
  * @property {string} badgeLabel - Human-readable badge text (e.g. "Official mirror")
  * @property {boolean} featured - Highlights the card with LD Cloud's featured accent
@@ -43,24 +30,13 @@ export const STATS_STORAGE_KEY = 'ldcloud_mirror_stats_v1';
  * @property {string} setupSnippetTitle - Label for package manager configuration
  * @property {string} setupInstructions - Copy-pasteable client setup instructions
  * @property {string} browseUrl - Directory browse link
- * @property {boolean} isCustom - True when added by a user through the UI modal
+ * @property {boolean} isCustom - True when added by an admin through the UI modal
  */
 
 export const BADGE_OPTIONS = [
   { value: 'official', label: 'Official mirror' },
   { value: 'public', label: 'Public mirror' },
   { value: 'community', label: 'Community mirror' },
-];
-
-export const CATEGORY_OPTIONS = [
-  'Debian / APT',
-  'Debian / ISO',
-  'RHEL / DNF',
-  'BSD / Firewall',
-  'Alpine / APK',
-  'Containers / Cloud',
-  'Language / Toolchain',
-  'Custom Package Repo',
 ];
 
 export const PROTOCOL_OPTIONS = ['HTTP', 'HTTPS', 'RSYNC'];
@@ -79,16 +55,10 @@ export const ICON_OPTIONS = [
   { key: 'terminal', label: 'CLI / Toolchain' },
 ];
 
-/**
- * 6 authentic repository cards served via https://mirror.ldcloudnp.com/
- * ("repositories, one source." section).
- * @type {RepositoryItem[]}
- */
 export const INITIAL_REPOSITORIES = [
   {
     id: 'ubuntu',
     name: 'Ubuntu',
-    category: 'Debian / APT',
     badge: 'official',
     badgeLabel: 'Official mirror',
     featured: true,
@@ -114,7 +84,6 @@ deb https://mirror.ldcloudnp.com/ubuntu noble-security main universe multiverse`
   {
     id: 'almalinux',
     name: 'AlmaLinux',
-    category: 'RHEL / DNF',
     badge: 'official',
     badgeLabel: 'Official mirror',
     featured: false,
@@ -138,7 +107,6 @@ baseurl=https://mirror.ldcloudnp.com/almalinux/$releasever/AppStream/$basearch/o
   {
     id: 'rockylinux',
     name: 'Rocky Linux',
-    category: 'RHEL / DNF',
     badge: 'official',
     badgeLabel: 'Official mirror',
     featured: false,
@@ -162,7 +130,6 @@ baseurl=https://mirror.ldcloudnp.com/rockylinux/$releasever/AppStream/$basearch/
   {
     id: 'opnsense',
     name: 'OPNsense',
-    category: 'BSD / Firewall',
     badge: 'official',
     badgeLabel: 'Official mirror',
     featured: false,
@@ -187,7 +154,6 @@ opnsense-update -M https://mirror.ldcloudnp.com/opnsense/`,
   {
     id: 'debian',
     name: 'Debian',
-    category: 'Debian / APT',
     badge: 'public',
     badgeLabel: 'Public mirror',
     featured: false,
@@ -211,7 +177,6 @@ deb https://mirror.ldcloudnp.com/debian bookworm main contrib non-free-firmware`
   {
     id: 'debian-cd',
     name: 'Debian CD/ISO',
-    category: 'Debian / ISO',
     badge: 'public',
     badgeLabel: 'Public mirror',
     featured: false,
@@ -236,393 +201,6 @@ rsync -avz --delete rsync://mirror.ldcloudnp.com/debian-cd/ /var/spool/mirror/de
   },
 ];
 
-function cloneInitialRepositories() {
-  return INITIAL_REPOSITORIES.map((repo) => ({
-    ...repo,
-    protocols: [...repo.protocols],
-  }));
-}
-
-function slugifyName(name) {
-  return String(name || 'repo')
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'custom-repo';
-}
-
-function formatTodayDate() {
-  const now = new Date();
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const day = String(now.getDate()).padStart(2, '0');
-  const month = months[now.getMonth()];
-  const year = now.getFullYear();
-  return `${day} ${month} ${year}`;
-}
-
-function deriveAlternateUrls(mirrorUrl, slug) {
-  const clean = String(mirrorUrl || '').trim();
-  if (!clean) {
-    return {
-      httpsUrl: `https://mirror.ldcloudnp.com/${slug}/`,
-      httpUrl: `http://mirror.ldcloudnp.com/${slug}/`,
-      rsyncUrl: `rsync://mirror.ldcloudnp.com/${slug}/`,
-    };
-  }
-
-  const normalized = clean.endsWith('/') ? clean : `${clean}/`;
-  const withoutScheme = normalized.replace(/^[a-z]+:\/\//i, '');
-  const isRsync = /^rsync:\/\//i.test(normalized);
-  const isHttpOnly = /^http:\/\//i.test(normalized);
-
-  return {
-    httpsUrl: isRsync ? `https://${withoutScheme}` : isHttpOnly ? normalized : normalized,
-    httpUrl: `http://${withoutScheme}`,
-    rsyncUrl: isRsync ? normalized : `rsync://${withoutScheme}`,
-  };
-}
-
-function sanitizeUrlProtocol(url, fallback) {
-  const clean = String(url || '').trim();
-  if (/^(https?|rsync):\/\/\S+/i.test(clean)) {
-    return clean;
-  }
-  return fallback;
-}
-
-/**
- * Load repositories from browser localStorage (or fall back to the 6 defaults).
- * Sanitizes stored URLs so untrusted storage writes cannot inject unsafe schemes.
- *
- * TODO (Backend Integration):
- * Replace with `const res = await fetch('/api/repositories'); return res.json();`
- *
- * @returns {RepositoryItem[]}
- */
-function migrateMirrorDomain(value) {
-  return typeof value === 'string'
-    ? value
-        .replace(/mirror\.hostarts\.dz/gi, 'mirror.ldcloudnp.com')
-        .replace(/(https?:\/\/|rsync:\/\/)ldcloudnp\.com/gi, '$1mirror.ldcloudnp.com')
-    : value;
-}
-
-export function getRepositories() {
-  if (typeof window === 'undefined') {
-    return cloneInitialRepositories();
-  }
-
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      return cloneInitialRepositories();
-    }
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      return cloneInitialRepositories();
-    }
-    return parsed
-      .filter((item) => item && typeof item === 'object' && typeof item.id === 'string')
-      .map((item) => {
-        const safeSlug = slugifyName(item.id || item.name);
-        return {
-          ...item,
-          protocols: Array.isArray(item.protocols) ? item.protocols : ['HTTP', 'HTTPS', 'RSYNC'],
-          httpsUrl: sanitizeUrlProtocol(
-            migrateMirrorDomain(item.httpsUrl),
-            `https://mirror.ldcloudnp.com/${safeSlug}/`
-          ),
-          httpUrl: sanitizeUrlProtocol(
-            migrateMirrorDomain(item.httpUrl),
-            `http://mirror.ldcloudnp.com/${safeSlug}/`
-          ),
-          rsyncUrl: sanitizeUrlProtocol(
-            migrateMirrorDomain(item.rsyncUrl),
-            `rsync://mirror.ldcloudnp.com/${safeSlug}/`
-          ),
-          syncCommand: migrateMirrorDomain(item.syncCommand),
-          setupInstructions: migrateMirrorDomain(item.setupInstructions),
-          browseUrl: sanitizeUrlProtocol(
-            migrateMirrorDomain(item.browseUrl),
-            `https://mirror.ldcloudnp.com/${safeSlug}/`
-          ),
-        };
-      });
-  } catch {
-    return cloneInitialRepositories();
-  }
-}
-
-/**
- * Save the repository list to localStorage.
- *
- * @param {RepositoryItem[]} repositories
- * @returns {RepositoryItem[]}
- */
-export function saveRepositories(repositories) {
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(repositories));
-    } catch {
-      // Ignore storage quota / privacy mode errors gracefully
-    }
-  }
-  return repositories;
-}
-
-/**
- * Normalize user input and add a new repository card to persistence.
- *
- * TODO (Backend Integration):
- * Replace with `await fetch('/api/repositories', { method: 'POST', ... })`
- *
- * @param {Object} input
- * @param {RepositoryItem[]} currentList
- * @returns {{ created: RepositoryItem, repositories: RepositoryItem[] }}
- */
-export function createRepository(input, currentList) {
-  const existing = Array.isArray(currentList) ? currentList : getRepositories();
-  const baseSlug = slugifyName(input.name);
-  const existingIds = new Set(existing.map((r) => r.id));
-
-  let uniqueId = baseSlug;
-  let suffix = 2;
-  while (existingIds.has(uniqueId)) {
-    uniqueId = `${baseSlug}-${suffix}`;
-    suffix += 1;
-  }
-
-  const badge = BADGE_OPTIONS.some((b) => b.value === input.badge)
-    ? input.badge
-    : 'public';
-  const badgeObj = BADGE_OPTIONS.find((b) => b.value === badge) || BADGE_OPTIONS[1];
-
-  const protocols =
-    Array.isArray(input.protocols) && input.protocols.length > 0
-      ? input.protocols
-      : ['HTTP', 'HTTPS', 'RSYNC'];
-
-  const urls = deriveAlternateUrls(input.mirrorUrl, uniqueId);
-  const customRsync = (input.rsyncUrl || '').trim() || urls.rsyncUrl;
-
-  const syncCommandInput = (input.syncCommand || '').trim();
-  const syncCommand = syncCommandInput.startsWith('rsync://')
-    ? `rsync -avz --delete ${syncCommandInput} /var/spool/mirror/${uniqueId}/`
-    : syncCommandInput || `rsync -avz --delete ${customRsync} /var/spool/mirror/${uniqueId}/`;
-
-  const setupInstructions =
-    (input.setupInstructions || '').trim() ||
-    `# Configure package source for ${input.name.trim()}\n# Primary mirror URL:\n${urls.httpsUrl}\n\n# Local mirror sync command:\n${syncCommand}`;
-
-  /** @type {RepositoryItem} */
-  const created = {
-    id: uniqueId,
-    name: input.name.trim(),
-    category: (input.category || '').trim() || 'Custom Package Repo',
-    badge,
-    badgeLabel: badgeObj.label,
-    featured: Boolean(input.featured),
-    iconKey: input.iconKey || 'package',
-    description: input.description.trim(),
-    size: (input.size || '').trim() || 'Custom',
-    lastSynced: (input.lastSynced || '').trim() || formatTodayDate(),
-    protocols,
-    httpsUrl: urls.httpsUrl,
-    httpUrl: urls.httpUrl,
-    rsyncUrl: customRsync,
-    syncCommand,
-    setupSnippetTitle: `${input.name.trim()} Client Configuration`,
-    setupInstructions,
-    browseUrl: urls.httpsUrl,
-    isCustom: true,
-  };
-
-  const repositories = [...existing, created];
-  saveRepositories(repositories);
-
-  return { created, repositories };
-}
-
-/**
- * Update an existing repository card (used in /admin edit mode).
- *
- * TODO (Backend Integration):
- * Replace with `await fetch(\`/api/repositories/\${id}\`, { method: 'PUT', ... })`
- *
- * @param {string} id
- * @param {Object} input
- * @param {RepositoryItem[]} currentList
- * @returns {{ updatedItem: RepositoryItem|null, repositories: RepositoryItem[] }}
- */
-export function updateRepository(id, input, currentList) {
-  const existing = Array.isArray(currentList) ? currentList : getRepositories();
-  const target = existing.find((repo) => repo.id === id);
-  if (!target) {
-    return { updatedItem: null, repositories: existing };
-  }
-
-  const badge = BADGE_OPTIONS.some((b) => b.value === input.badge)
-    ? input.badge
-    : target.badge;
-  const badgeObj = BADGE_OPTIONS.find((b) => b.value === badge) || BADGE_OPTIONS[1];
-
-  const protocols =
-    Array.isArray(input.protocols) && input.protocols.length > 0
-      ? input.protocols
-      : target.protocols;
-
-  const urls = deriveAlternateUrls(input.mirrorUrl || target.httpsUrl, target.id);
-  const customRsync = (input.rsyncUrl || '').trim() || urls.rsyncUrl;
-  const syncCommandInput = (input.syncCommand || '').trim();
-  const syncCommand = syncCommandInput
-    ? syncCommandInput.startsWith('rsync://')
-      ? `rsync -avz --delete ${syncCommandInput} /var/spool/mirror/${target.id}/`
-      : syncCommandInput
-    : target.syncCommand;
-
-  /** @type {RepositoryItem} */
-  const updatedItem = {
-    ...target,
-    name: (input.name || target.name).trim(),
-    category: (input.category || target.category).trim(),
-    badge,
-    badgeLabel: badgeObj.label,
-    iconKey: input.iconKey || target.iconKey,
-    description: (input.description || target.description).trim(),
-    size: (input.size || '').trim() || target.size,
-    lastSynced: formatTodayDate(),
-    protocols,
-    httpsUrl: urls.httpsUrl,
-    httpUrl: urls.httpUrl,
-    rsyncUrl: customRsync,
-    syncCommand,
-    setupSnippetTitle: `${(input.name || target.name).trim()} Client Configuration`,
-    setupInstructions:
-      (input.setupInstructions || '').trim() || target.setupInstructions,
-    browseUrl: urls.httpsUrl,
-  };
-
-  const repositories = existing.map((repo) => (repo.id === id ? updatedItem : repo));
-  saveRepositories(repositories);
-
-  return { updatedItem, repositories };
-}
-
-/**
- * Remove a repository by id.
- *
- * TODO (Backend Integration):
- * Replace with `await fetch(\`/api/repositories/\${id}\`, { method: 'DELETE' })`
- *
- * @param {string} id
- * @param {RepositoryItem[]} currentList
- * @returns {RepositoryItem[]}
- */
-export function deleteRepository(id, currentList) {
-  const existing = Array.isArray(currentList) ? currentList : getRepositories();
-  const next = existing.filter((repo) => repo.id !== id);
-  return saveRepositories(next);
-}
-
-/**
- * Reset the catalog back to the initial 6 repositories for mirror.ldcloudnp.com.
- *
- * TODO (Backend Integration):
- * Replace with `await fetch('/api/repositories/reset', { method: 'POST' })`
- *
- * @returns {RepositoryItem[]}
- */
-export function resetRepositories() {
-  const defaults = cloneInitialRepositories();
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // Ignore storage access errors
-    }
-  }
-  return defaults;
-}
-
-/**
- * Parse a human size string (e.g. "4.7 TB", "646 GB") into gigabytes.
- * @param {string} sizeStr
- * @returns {number}
- */
-export function parseSizeToGB(sizeStr) {
-  if (!sizeStr) return 0;
-  const match = String(sizeStr).trim().match(/^([\d.,]+)\s*(PB|TB|GB|MB|KB)?$/i);
-  if (!match) return 0;
-  const numeric = parseFloat(match[1].replace(/,/g, ''));
-  if (!Number.isFinite(numeric)) return 0;
-  const unit = (match[2] || 'GB').toUpperCase();
-  if (unit === 'PB') return numeric * 1000 * 1000;
-  if (unit === 'TB') return numeric * 1000;
-  if (unit === 'MB') return numeric / 1000;
-  if (unit === 'KB') return numeric / 1000000;
-  return numeric;
-}
-
-/**
- * Sum the storage size of all active repositories to calculate "Mirrored total".
- * @param {RepositoryItem[]} repositories
- * @returns {{ value: string, unit: string, formatted: string, totalGB: number }}
- */
-export function calculateMirroredTotal(repositories) {
-  const list = Array.isArray(repositories) ? repositories : [];
-  const totalGB = list.reduce((sum, repo) => sum + parseSizeToGB(repo.size), 0);
-
-  if (totalGB >= 1000) {
-    const tb = (totalGB / 1000).toFixed(1).replace(/\.0$/, '');
-    return { value: tb, unit: 'TB', formatted: `${tb} TB`, totalGB };
-  }
-  const gb = Math.round(totalGB);
-  return { value: String(gb), unit: 'GB', formatted: `${gb} GB`, totalGB };
-}
-
-/**
- * Filter repository list by search text and badge/category filter.
- *
- * @param {RepositoryItem[]} repositories
- * @param {{ query?: string, badge?: string }} filters
- * @returns {RepositoryItem[]}
- */
-export function filterRepositories(repositories, { query = '', badge = 'all' } = {}) {
-  const q = query.trim().toLowerCase();
-
-  return repositories.filter((repo) => {
-    const matchesBadge =
-      badge === 'all' ||
-      (badge === 'custom' ? Boolean(repo.isCustom) : repo.badge === badge);
-
-    if (!matchesBadge) return false;
-    if (!q) return true;
-
-    const haystack = [
-      repo.name,
-      repo.category,
-      repo.badgeLabel,
-      repo.description,
-      repo.httpsUrl,
-      repo.rsyncUrl,
-      repo.protocols.join(' '),
-    ]
-      .join(' ')
-      .toLowerCase();
-
-    return haystack.includes(q);
-  });
-}
-
-/**
- * =============================================================================
- * HERO SUMMARY STATS MODEL (Dynamic vs Fixed + Admin Editable/Addable)
- * =============================================================================
- *
- * Normal users see live dynamic calculations (`Repositories`, `Mirrored Total`,
- * `Official`) alongside the fixed `Network` (10 Gbps) & `Auto-sync` (Daily) cards.
- * Admins can edit any card or add/delete custom metrics.
- */
 export const STAT_KIND_OPTIONS = [
   { value: 'fixed', label: 'Static / Fixed value' },
   { value: 'dynamic_count', label: 'Dynamic: Total Repositories' },
@@ -678,98 +256,202 @@ export const INITIAL_STATS_CARDS = [
   },
 ];
 
-function cloneInitialStats() {
-  return INITIAL_STATS_CARDS.map((card) => ({ ...card }));
-}
-
-export function getStatsCards() {
-  if (typeof window === 'undefined') {
-    return cloneInitialStats();
-  }
-  try {
-    const raw = window.localStorage.getItem(STATS_STORAGE_KEY);
-    if (!raw) return cloneInitialStats();
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) return cloneInitialStats();
-    return parsed;
-  } catch {
-    return cloneInitialStats();
-  }
-}
-
-export function saveStatsCards(cards) {
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify(cards));
-    } catch {
-      // Ignore storage access errors
-    }
-  }
-  return cards;
-}
-
-export function createStatCard(input, currentCards) {
-  const existing = Array.isArray(currentCards) ? currentCards : getStatsCards();
-  const baseSlug = slugifyName(input.label || 'stat');
-  const existingIds = new Set(existing.map((c) => c.id));
-  let id = baseSlug;
-  let suffix = 2;
-  while (existingIds.has(id)) {
-    id = `${baseSlug}-${suffix}`;
-    suffix += 1;
-  }
-
-  const created = {
-    id,
-    label: String(input.label || '').trim(),
-    kind: STAT_KIND_OPTIONS.some((o) => o.value === input.kind) ? input.kind : 'fixed',
-    fixedValue: String(input.fixedValue || '').trim() || '—',
-    unit: String(input.unit || '').trim(),
-    note: String(input.note || '').trim(),
-    isCustom: true,
-  };
-
-  const cards = [...existing, created];
-  saveStatsCards(cards);
-  return { created, cards };
-}
-
-export function updateStatCard(id, input, currentCards) {
-  const existing = Array.isArray(currentCards) ? currentCards : getStatsCards();
-  const cards = existing.map((card) => {
-    if (card.id !== id) return card;
-    const nextKind = STAT_KIND_OPTIONS.some((o) => o.value === input.kind)
-      ? input.kind
-      : card.kind;
+export async function fetchCatalog() {
+  const res = await apiRequest('/api/catalog');
+  if (!res.ok || !res.data) {
     return {
-      ...card,
-      label: String(input.label ?? card.label).trim() || card.label,
-      kind: nextKind,
-      fixedValue: String(input.fixedValue ?? card.fixedValue).trim(),
-      unit: String(input.unit ?? card.unit).trim(),
-      note: String(input.note ?? card.note).trim(),
+      ok: false,
+      error: res.error || 'Failed to load catalog from backend.',
     };
-  });
-  saveStatsCards(cards);
-  return cards;
-}
-
-export function deleteStatCard(id, currentCards) {
-  const existing = Array.isArray(currentCards) ? currentCards : getStatsCards();
-  const cards = existing.filter((card) => card.id !== id);
-  return saveStatsCards(cards);
-}
-
-export function resetStatsCards() {
-  const defaults = cloneInitialStats();
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.removeItem(STATS_STORAGE_KEY);
-    } catch {
-      // Ignore storage access errors
-    }
   }
-  return defaults;
+  return {
+    ok: true,
+    repositories: Array.isArray(res.data.repositories) ? res.data.repositories : [],
+    stats: Array.isArray(res.data.stats) ? res.data.stats : [],
+    routes: Array.isArray(res.data.routes) ? res.data.routes : [],
+    facts: Array.isArray(res.data.facts) ? res.data.facts : [],
+    updatedAt: res.data.updatedAt || null,
+  };
+}
+
+export async function createRepository(input) {
+  const res = await apiRequest('/api/repositories', {
+    method: 'POST',
+    body: input,
+  });
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to create repository.' };
+  }
+  return {
+    ok: true,
+    created: res.data.repository,
+    repositories: res.data.repositories,
+  };
+}
+
+export async function updateRepository(id, input) {
+  const res = await apiRequest(`/api/repositories/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: input,
+  });
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to update repository.' };
+  }
+  return {
+    ok: true,
+    updatedItem: res.data.repository,
+    repositories: res.data.repositories,
+  };
+}
+
+export async function deleteRepository(id) {
+  const res = await apiRequest(`/api/repositories/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to remove repository.' };
+  }
+  return {
+    ok: true,
+    repositories: res.data.repositories,
+  };
+}
+
+export async function resetRepositories() {
+  const res = await apiRequest('/api/repositories/reset', {
+    method: 'POST',
+  });
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to reset repositories.' };
+  }
+  return {
+    ok: true,
+    repositories: res.data.repositories,
+  };
+}
+
+export async function createStatCard(input) {
+  const res = await apiRequest('/api/stats', {
+    method: 'POST',
+    body: input,
+  });
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to create metric card.' };
+  }
+  return {
+    ok: true,
+    created: res.data.stat,
+    cards: res.data.stats,
+  };
+}
+
+export async function updateStatCard(id, input) {
+  const res = await apiRequest(`/api/stats/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: input,
+  });
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to update metric card.' };
+  }
+  return {
+    ok: true,
+    cards: res.data.stats,
+  };
+}
+
+export async function deleteStatCard(id) {
+  const res = await apiRequest(`/api/stats/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to remove metric card.' };
+  }
+  return {
+    ok: true,
+    cards: res.data.stats,
+  };
+}
+
+export async function resetStatsCards() {
+  const res = await apiRequest('/api/stats/reset', {
+    method: 'POST',
+  });
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to reset summary metrics.' };
+  }
+  return {
+    ok: true,
+    cards: res.data.stats,
+  };
+}
+
+/**
+ * Parse a human size string (e.g. "4.7 TB", "646 GB") into gigabytes.
+ * @param {string} sizeStr
+ * @returns {number}
+ */
+export function parseSizeToGB(sizeStr) {
+  if (!sizeStr) return 0;
+  const match = String(sizeStr).trim().match(/^([\d.,]+)\s*(PB|TB|GB|MB|KB)?$/i);
+  if (!match) return 0;
+  const numeric = parseFloat(match[1].replace(/,/g, ''));
+  if (!Number.isFinite(numeric)) return 0;
+  const unit = (match[2] || 'GB').toUpperCase();
+  if (unit === 'PB') return numeric * 1000 * 1000;
+  if (unit === 'TB') return numeric * 1000;
+  if (unit === 'MB') return numeric / 1000;
+  if (unit === 'KB') return numeric / 1000000;
+  return numeric;
+}
+
+/**
+ * Sum the storage size of all active repositories to calculate "Mirrored total".
+ * @param {RepositoryItem[]} repositories
+ * @returns {{ value: string, unit: string, formatted: string, totalGB: number }}
+ */
+export function calculateMirroredTotal(repositories) {
+  const list = Array.isArray(repositories) ? repositories : [];
+  const totalGB = list.reduce((sum, repo) => sum + parseSizeToGB(repo.size), 0);
+
+  if (totalGB >= 1000) {
+    const tb = (totalGB / 1000).toFixed(1).replace(/\.0$/, '');
+    return { value: tb, unit: 'TB', formatted: `${tb} TB`, totalGB };
+  }
+  const gb = Math.round(totalGB);
+  return { value: String(gb), unit: 'GB', formatted: `${gb} GB`, totalGB };
+}
+
+/**
+ * Filter repository list by search text and badge tier filter.
+ *
+ * @param {RepositoryItem[]} repositories
+ * @param {{ query?: string, badge?: string }} filters
+ * @returns {RepositoryItem[]}
+ */
+export function filterRepositories(repositories, { query = '', badge = 'all' } = {}) {
+  const q = query.trim().toLowerCase();
+
+  return repositories.filter((repo) => {
+    const matchesBadge =
+      badge === 'all' ||
+      (badge === 'custom' ? Boolean(repo.isCustom) : repo.badge === badge);
+
+    if (!matchesBadge) return false;
+    if (!q) return true;
+
+    const haystack = [
+      repo.name,
+      repo.badgeLabel,
+      repo.description,
+      repo.httpsUrl,
+      repo.rsyncUrl,
+      Array.isArray(repo.protocols) ? repo.protocols.join(' ') : '',
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    return haystack.includes(q);
+  });
 }
 
 /**

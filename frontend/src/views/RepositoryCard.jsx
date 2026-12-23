@@ -61,7 +61,6 @@ export default function RepositoryCard({
           </div>
           <div className="repo-title-group">
             <h3>{repository.name}</h3>
-            <span className="repo-category">{repository.category}</span>
           </div>
         </div>
         <span className={badgeClass}>{repository.badgeLabel}</span>
@@ -85,7 +84,7 @@ export default function RepositoryCard({
           </span>
         ))}
         {isAdmin && repository.isCustom ? (
-          <span className="proto-chip">ADDED LOCALLY</span>
+          <span className="proto-chip">CUSTOM</span>
         ) : null}
       </div>
 

@@ -27,6 +27,7 @@ export default function AdminRouteModal({
 }) {
   const [form, setForm] = useState(EMPTY_ROUTE);
   const [errorMessage, setErrorMessage] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -41,17 +42,27 @@ export default function AdminRouteModal({
       setForm(EMPTY_ROUTE);
     }
     setErrorMessage('');
+    setIsSaving(false);
   }, [isOpen, editingRoute]);
 
   if (!isOpen) return null;
 
   const isEditing = Boolean(editingRoute);
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
-    const res = onSave(form);
-    if (!res.ok) {
-      setErrorMessage(res.error || 'Please check the route fields.');
+    if (isSaving) return;
+    setIsSaving(true);
+    setErrorMessage('');
+    try {
+      const res = await onSave(form);
+      if (!res?.ok) {
+        setErrorMessage(res?.error || 'Please check the route fields.');
+      }
+    } catch {
+      setErrorMessage('Failed to save route.');
+    } finally {
+      setIsSaving(false);
     }
   }
 
@@ -62,7 +73,7 @@ export default function AdminRouteModal({
       aria-modal="true"
       aria-labelledby="route-modal-title"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (!isSaving && event.target === event.currentTarget) onClose();
       }}
     >
       <div className="modal-panel modal-panel-sm">
@@ -79,6 +90,7 @@ export default function AdminRouteModal({
             type="button"
             className="modal-close"
             onClick={onClose}
+            disabled={isSaving}
             aria-label="Close route modal"
           >
             ✕
@@ -100,6 +112,7 @@ export default function AdminRouteModal({
               required
               placeholder="e.g., Dharan / Koshi Ring"
               value={form.city}
+              disabled={isSaving}
               onChange={(e) => {
                 setForm((p) => ({ ...p, city: e.target.value }));
                 if (errorMessage) setErrorMessage('');
@@ -116,6 +129,7 @@ export default function AdminRouteModal({
                 required
                 placeholder="e.g., 6–10 ms"
                 value={form.distance}
+                disabled={isSaving}
                 onChange={(e) => {
                   setForm((p) => ({ ...p, distance: e.target.value }));
                   if (errorMessage) setErrorMessage('');
@@ -131,6 +145,7 @@ export default function AdminRouteModal({
                 min={8}
                 max={96}
                 value={form.barPercent}
+                disabled={isSaving}
                 onChange={(e) =>
                   setForm((p) => ({
                     ...p,
@@ -145,6 +160,7 @@ export default function AdminRouteModal({
             <input
               type="checkbox"
               checked={form.upstream}
+              disabled={isSaving}
               onChange={(e) =>
                 setForm((p) => ({ ...p, upstream: e.target.checked }))
               }
@@ -153,11 +169,21 @@ export default function AdminRouteModal({
           </label>
 
           <div className="modal-actions">
-            <button type="button" className="btn ghost compact" onClick={onClose}>
+            <button
+              type="button"
+              className="btn ghost compact"
+              onClick={onClose}
+              disabled={isSaving}
+            >
               Cancel
             </button>
-            <button type="submit" className="btn lime compact">
-              {isEditing ? 'Save Route' : 'Add Route'}
+            <button
+              type="submit"
+              id="route-save-btn"
+              className="btn lime compact"
+              disabled={isSaving}
+            >
+              {isSaving ? 'Saving...' : 'Save & Publish'}
               <ArrowUpRightIcon small />
             </button>
           </div>

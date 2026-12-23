@@ -3,10 +3,8 @@
  * VIEW COMPONENT: Admin Login Modal (LoginModal.jsx)
  * =============================================================================
  *
- * Opens when a visitor clicks "Login" in the top navigation bar.
  * Validates admin credentials via `controllers/repositoryController.js` ->
- * `models/authModel.js` and unlocks in-page Admin controls immediately without
- * leaving `/`.
+ * `models/authModel.js` (server-side HttpOnly cookie verification).
  */
 
 'use client';
@@ -29,6 +27,7 @@ export default function LoginModal({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -36,15 +35,25 @@ export default function LoginModal({
     setPassword('');
     setShowPassword(false);
     setErrorMessage('');
+    setIsSubmitting(false);
   }, [isOpen]);
 
   if (!isOpen) return null;
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
-    const res = onLogin(email, password);
-    if (!res.ok) {
-      setErrorMessage(res.error || 'Authentication failed.');
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    setErrorMessage('');
+    try {
+      const res = await onLogin(email, password);
+      if (!res?.ok) {
+        setErrorMessage(res?.error || 'Authentication failed.');
+      }
+    } catch {
+      setErrorMessage('Authentication failed.');
+    } finally {
+      setIsSubmitting(false);
     }
   }
 
@@ -69,6 +78,7 @@ export default function LoginModal({
             type="button"
             className="modal-close"
             onClick={onClose}
+            disabled={isSubmitting}
             aria-label="Close login modal"
             title="Close (Esc)"
           >
@@ -101,6 +111,7 @@ export default function LoginModal({
             spellCheck={false}
             autoFocus
             required
+            disabled={isSubmitting}
             placeholder="admin@ldcloudnp.com"
             value={email}
             onChange={(e) => {
@@ -122,6 +133,7 @@ export default function LoginModal({
               autoCorrect="off"
               spellCheck={false}
               required
+              disabled={isSubmitting}
               placeholder="Enter admin password"
               value={password}
               onChange={(e) => {
@@ -134,6 +146,7 @@ export default function LoginModal({
               id="toggle-password-visibility"
               className="password-toggle-btn"
               onClick={() => setShowPassword((prev) => !prev)}
+              disabled={isSubmitting}
               aria-label={showPassword ? 'Hide password' : 'Show password'}
               aria-pressed={showPassword}
               title={showPassword ? 'Hide password' : 'Show password'}
@@ -153,7 +166,12 @@ export default function LoginModal({
               Back to Repositories
             </a>
           ) : (
-            <button type="button" className="btn ghost compact" onClick={onClose}>
+            <button
+              type="button"
+              className="btn ghost compact"
+              onClick={onClose}
+              disabled={isSubmitting}
+            >
               Cancel
             </button>
           )}
@@ -161,8 +179,9 @@ export default function LoginModal({
             type="submit"
             id="admin-login-submit"
             className="btn lime compact"
+            disabled={isSubmitting}
           >
-            Sign in
+            {isSubmitting ? 'Signing in...' : 'Sign in'}
             <ArrowUpRightIcon small />
           </button>
         </div>
@@ -185,7 +204,7 @@ export default function LoginModal({
       aria-modal="true"
       aria-labelledby="admin-login-title"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (!isSubmitting && event.target === event.currentTarget) onClose();
       }}
     >
       {panel}

@@ -881,16 +881,6 @@ button:active > .arrow,
   color: var(--ink);
 }
 
-.repo-category {
-  display: block;
-  margin-top: 3px;
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
 .repo-desc {
   color: var(--muted);
   font-size: 13px;
@@ -1129,6 +1119,20 @@ button:active > .arrow,
   transition-delay: 0ms;
 }
 
+.ldcloud-fact-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ldcloud-fact-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .ldcloud-fact-label {
   font-family: var(--font-mono);
   font-size: 9.5px;
@@ -1143,7 +1147,13 @@ button:active > .arrow,
   color: var(--ink);
 }
 
+.admin-facts-bar {
+  margin-bottom: -6px;
+}
+
 .admin-routes-bar {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1750,12 +1760,6 @@ button:active > .arrow,
 .table-repo-title:hover {
   color: var(--featured-blue);
   text-decoration: underline;
-}
-
-.table-repo-cat {
-  display: block;
-  font-size: 11px;
-  color: var(--muted);
 }
 
 .mono-cell {

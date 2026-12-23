@@ -75,7 +75,6 @@ export default function AdminRepositoryTable({
                         >
                           {repo.name}
                         </button>
-                        <span className="table-repo-cat">{repo.category}</span>
                       </div>
                     </div>
                   </td>

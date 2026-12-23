@@ -424,11 +424,17 @@ export default function NepalAsiaMapSection({
   suspended = false,
   isAdmin = false,
   routes = [],
+  facts = LDCLOUD_FACILITY_FACTS,
   hasRoutesChanges = false,
+  hasFactsChanges = false,
   onAddRoute,
   onEditRoute,
   onDeleteRoute,
   onResetRoutes,
+  onAddFact,
+  onEditFact,
+  onDeleteFact,
+  onResetFacts,
 }) {
   const stageRef = useRef(null);
   const canvasRef = useRef(null);
@@ -1299,18 +1305,68 @@ export default function NepalAsiaMapSection({
             </p>
 
             {/* Authentic Infrastructure Facts from https://ldcloudnp.com/ */}
+            {isAdmin ? (
+              <div className="admin-routes-bar admin-facts-bar">
+                <span className="admin-sub-label">ADMIN · FACILITY SPECS</span>
+                <div className="admin-routes-btns">
+                  {hasFactsChanges ? (
+                    <button
+                      type="button"
+                      className="table-action-btn"
+                      onClick={onResetFacts}
+                    >
+                      Reset specs
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    id="add-fact-btn"
+                    className="table-action-btn edit"
+                    onClick={onAddFact}
+                  >
+                    + Add Spec
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
             <div
               className="ldcloud-facts-grid"
               data-reveal="up"
               style={{ '--reveal-delay': '60ms' }}
             >
-              {LDCLOUD_FACILITY_FACTS.map((fact, idx) => (
+              {(facts && facts.length > 0 ? facts : LDCLOUD_FACILITY_FACTS).map((fact, idx) => (
                 <div
-                  key={fact.label}
+                  key={fact.id || fact.label}
+                  data-fact-id={fact.id}
                   className="ldcloud-fact-chip"
                   style={{ '--fact-idx': idx }}
                 >
-                  <span className="ldcloud-fact-label">{fact.label}</span>
+                  <div className="ldcloud-fact-top">
+                    <span className="ldcloud-fact-label">{fact.label}</span>
+                    {isAdmin ? (
+                      <div className="ldcloud-fact-actions">
+                        <button
+                          type="button"
+                          className="route-mini-btn"
+                          onClick={() => onEditFact(fact)}
+                          title={`Edit ${fact.label}`}
+                        >
+                          Edit
+                        </button>
+                        {facts.length > 1 ? (
+                          <button
+                            type="button"
+                            className="route-mini-btn danger"
+                            onClick={() => onDeleteFact(fact.id)}
+                            title={`Remove ${fact.label}`}
+                          >
+                            ✕
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
                   <strong className="ldcloud-fact-value">{fact.value}</strong>
                 </div>
               ))}

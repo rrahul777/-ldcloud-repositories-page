@@ -7,9 +7,10 @@
  * 26.35°N–30.45°N), centered on LD Cloud Core in Bishalnagar, Kathmandu
  * (27.7172°N, 85.3240°E), with exact geographic coordinates for every city
  * site across Nepal and authentic specs from https://ldcloudnp.com/.
+ * Route CRUD calls persist directly to MongoDB via the backend REST API.
  */
 
-export const ROUTES_STORAGE_KEY = 'ldcloud_mirror_routes_v2';
+import { apiRequest } from '@/models/apiClient';
 
 /**
  * Primary LD Cloud Nepal data center location (from https://ldcloudnp.com/)
@@ -35,10 +36,10 @@ export const MAP_HOME = {
  * Verified infrastructure specifications from https://ldcloudnp.com/
  */
 export const LDCLOUD_FACILITY_FACTS = [
-  { label: 'Core Facility', value: 'Bishalnagar, Kathmandu' },
-  { label: 'Avg Domestic Latency', value: '6–10ms' },
-  { label: 'Routing', value: 'Carrier-neutral · BGP-ready' },
-  { label: 'Connectivity', value: 'Multi-ISP · 10G/40G · IPv4/IPv6' },
+  { id: 'core-facility', label: 'Core Facility', value: 'Bishalnagar, Kathmandu' },
+  { id: 'avg-domestic-latency', label: 'Avg Domestic Latency', value: '6–10ms' },
+  { id: 'routing', label: 'Routing', value: 'Carrier-neutral · BGP-ready' },
+  { id: 'connectivity', label: 'Connectivity', value: 'Multi-ISP · 10G/40G · IPv4/IPv6' },
 ];
 
 /**
@@ -263,103 +264,112 @@ export const EXTRA_NEPAL_CITIES = [
 
 export const ASIA_MAP_CITIES = NEPAL_MAP_SITES;
 
-function cloneInitialRoutes() {
-  return INITIAL_DISTANCE_ROWS.map((row) => ({ ...row }));
-}
-
-export function getRoutesRows() {
-  if (typeof window === 'undefined') {
-    return cloneInitialRoutes();
-  }
-  try {
-    const raw = window.localStorage.getItem(ROUTES_STORAGE_KEY);
-    if (!raw) return cloneInitialRoutes();
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) return cloneInitialRoutes();
-    return parsed
-      .filter((r) => r && typeof r === 'object' && typeof r.city === 'string')
-      .map((r) => ({
-        id: String(r.id || 'route'),
-        city: String(r.city).slice(0, 80),
-        siteId: r.siteId ? String(r.siteId) : undefined,
-        distance: String(r.distance || '6–10 ms').slice(0, 40),
-        barPercent: Math.max(8, Math.min(96, Number(r.barPercent) || 35)),
-        upstream: Boolean(r.upstream),
-      }));
-  } catch {
-    return cloneInitialRoutes();
-  }
-}
-
-export function saveRoutesRows(rows) {
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.setItem(ROUTES_STORAGE_KEY, JSON.stringify(rows));
-    } catch {
-      // Ignore storage errors
-    }
-  }
-  return rows;
-}
-
-export function createRouteRow(input, currentRows) {
-  const existing = Array.isArray(currentRows) ? currentRows : getRoutesRows();
-  const slug =
-    String(input.city || 'route')
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'route';
-  const ids = new Set(existing.map((r) => r.id));
-  let id = slug;
-  let n = 2;
-  while (ids.has(id)) {
-    id = `${slug}-${n}`;
-    n += 1;
-  }
-  const barPercent = Math.max(8, Math.min(96, Number(input.barPercent) || 35));
-  const created = {
-    id,
-    city: String(input.city || '').trim(),
-    distance: String(input.distance || '').trim() || '6–10 ms',
-    barPercent,
-    upstream: Boolean(input.upstream),
-  };
-  const rows = [...existing, created];
-  saveRoutesRows(rows);
-  return { created, rows };
-}
-
-export function updateRouteRow(id, input, currentRows) {
-  const existing = Array.isArray(currentRows) ? currentRows : getRoutesRows();
-  const rows = existing.map((row) => {
-    if (row.id !== id) return row;
-    return {
-      ...row,
-      city: String(input.city ?? row.city).trim() || row.city,
-      distance: String(input.distance ?? row.distance).trim() || row.distance,
-      barPercent: Math.max(8, Math.min(96, Number(input.barPercent ?? row.barPercent) || 35)),
-      upstream: input.upstream !== undefined ? Boolean(input.upstream) : row.upstream,
-    };
+export async function createRouteRow(input) {
+  const res = await apiRequest('/api/routes', {
+    method: 'POST',
+    body: input,
   });
-  saveRoutesRows(rows);
-  return rows;
-}
-
-export function deleteRouteRow(id, currentRows) {
-  const existing = Array.isArray(currentRows) ? currentRows : getRoutesRows();
-  const rows = existing.filter((r) => r.id !== id);
-  return saveRoutesRows(rows);
-}
-
-export function resetRoutesRows() {
-  const defaults = cloneInitialRoutes();
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.removeItem(ROUTES_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to add Nepal route.' };
   }
-  return defaults;
+  return {
+    ok: true,
+    created: res.data.route,
+    rows: res.data.routes,
+  };
+}
+
+export async function updateRouteRow(id, input) {
+  const res = await apiRequest(`/api/routes/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: input,
+  });
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to update Nepal route.' };
+  }
+  return {
+    ok: true,
+    rows: res.data.routes,
+  };
+}
+
+export async function deleteRouteRow(id) {
+  const res = await apiRequest(`/api/routes/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to remove Nepal route.' };
+  }
+  return {
+    ok: true,
+    rows: res.data.routes,
+  };
+}
+
+export async function resetRoutesRows() {
+  const res = await apiRequest('/api/routes/reset', {
+    method: 'POST',
+  });
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to reset Nepal routes.' };
+  }
+  return {
+    ok: true,
+    rows: res.data.routes,
+  };
+}
+
+export async function createFacilityFact(input) {
+  const res = await apiRequest('/api/facts', {
+    method: 'POST',
+    body: input,
+  });
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to add facility specification.' };
+  }
+  return {
+    ok: true,
+    created: res.data.fact,
+    facts: res.data.facts,
+  };
+}
+
+export async function updateFacilityFact(id, input) {
+  const res = await apiRequest(`/api/facts/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: input,
+  });
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to update facility specification.' };
+  }
+  return {
+    ok: true,
+    facts: res.data.facts,
+  };
+}
+
+export async function deleteFacilityFact(id) {
+  const res = await apiRequest(`/api/facts/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to remove facility specification.' };
+  }
+  return {
+    ok: true,
+    facts: res.data.facts,
+  };
+}
+
+export async function resetFacilityFacts() {
+  const res = await apiRequest('/api/facts/reset', {
+    method: 'POST',
+  });
+  if (!res.ok || !res.data?.ok) {
+    return { ok: false, error: res.error || 'Failed to reset facility specifications.' };
+  }
+  return {
+    ok: true,
+    facts: res.data.facts,
+  };
 }
