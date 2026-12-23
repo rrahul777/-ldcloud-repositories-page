@@ -152,3 +152,6 @@ To embed this Repositories page directly as a native route inside the company's 
 1. Copy `frontend/src/models/`, `frontend/src/controllers/`, and `frontend/src/views/` into your main app's `src/`.
 2. Merge `frontend/src/styles/tokens.css` and `frontend/src/styles/globals.css` rules into your main stylesheet.
 3. Mount `<RepositoriesPage />` in `src/app/repositories/page.jsx` (and reuse your existing main navbar/footer components if desired).
+
+<img width="1905" height="1027" alt="image" src="https://github.com/user-attachments/assets/2152f709-3ad0-4398-8ad3-a9d6324a509d" />
+
