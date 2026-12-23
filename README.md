@@ -10,7 +10,7 @@ Two-tier **Static Next.js Frontend (`frontend/`) + Express & Local Self-Hosted M
   - Also includes `frontend/scripts/preview-server.mjs` (port `5175`), a hardened static gateway for staging (`10.10.109.102`) that serves `frontend/out/` and reverse-proxies `/api/*` requests to `backend/` (`127.0.0.1:5176`).
 - **`backend/`**: Standalone Node.js + Express + Mongoose API server (port `5176`) connected strictly to **local self-hosted MongoDB** (`mongodb://127.0.0.1:27017/ldcloud_mirror`).
   - Automatically seeds the initial 6 repositories (without `category`), 5 hero summary cards, and 8 Nepal peering routes on startup **only when each collection is empty**.
-  - Enforces server-side Admin authentication using salted SHA-256 verification, signed `HttpOnly` cookies (with Bearer token fallback), 5-attempt / 30s brute-force lockout protection, strict URL scheme sanitization (`https://`, `http://`, `rsync://` only), and `Cache-Control: no-store, no-cache, must-revalidate` on API responses so edits published in `/admin` immediately appear for all visitors across all devices.
+  - Enforces server-side Admin authentication using salted SHA-256 verification, signed session-scoped `HttpOnly` cookies (with Bearer token fallback), MongoDB-backed `AdminSession` tracking with automatic 8-second logout after direct `/admin` tab close (`TAB_CLOSE_GRACE_MS=8000`), 5-attempt / 30s brute-force lockout protection, strict URL scheme sanitization (`https://`, `http://`, `rsync://` only), and `Cache-Control: no-store, no-cache, must-revalidate` on API responses so edits published in `/admin` immediately appear for all visitors across all devices.
 
 ---
 
@@ -30,15 +30,16 @@ LDCloud Repositories-page-Deployment/
 │       ├── config/
 │       │   └── db.js                 # Local MongoDB Mongoose connection & health helper
 │       ├── controllers/
-│       │   ├── authController.js     # POST /api/auth/login, GET /api/auth/me, POST /api/auth/logout
+│       │   ├── authController.js     # login, me, logout, tab-open, tab-close
 │       │   ├── catalogController.js  # GET /api/health, GET /api/catalog
 │       │   ├── factController.js     # Facility specs CRUD + reset
 │       │   ├── repositoryController.js
 │       │   ├── routeController.js
 │       │   └── statController.js
 │       ├── middleware/
-│       │   └── authMiddleware.js     # Salted SHA-256 check, HMAC HttpOnly cookie/Bearer, 5-try lockout
+│       │   └── authMiddleware.js     # Salted SHA-256 check, session cookie, AdminSession grace & cleanup
 │       ├── models/
+│       │   ├── AdminSession.js       # Server-side admin session & activeTabs store (TTL indexed)
 │       │   ├── FacilityFact.js       # Central Position facility spec schema (ordered)
 │       │   ├── PeeringRoute.js       # Nepal peering route schema (ordered)
 │       │   ├── Repository.js         # Repository schema (no category field, ordered)
@@ -109,9 +110,19 @@ LDCloud Repositories-page-Deployment/
 
 > **Admin Credentials:**
 > - **Email:** `ldcloude@gmail.com.np`
-> - **Password:** `ldcloud#90i_`
->
-> Verified strictly server-side in `backend/src/middleware/authMiddleware.js` via salted SHA-256 digests (`0` credentials or hashes shipped in `frontend/out/`).
+> - **Password:** `<configured-admin-password>` *(masked for security; verified strictly server-side in `backend/src/middleware/authMiddleware.js` via salted SHA-256 digests — `0` credentials or hashes shipped in `frontend/out/`)*
+
+### Admin Session & Automatic 8-Second Tab-Close Logout
+
+- **Browser session cookie (`ldcloud_admin_token`):** Issued without `Max-Age` or `Expires` so it remains a true browser session cookie. Cookie attributes are `HttpOnly: true`, `SameSite: 'lax'`, `Path: '/'`, and `Secure` enabled dynamically only when the request is HTTPS (`req.secure` or `x-forwarded-proto === 'https'`), keeping plain HTTP staging (`http://10.10.109.102:5175`) working seamlessly alongside HTTPS production. `POST /api/auth/logout` clears the cookie with matching flags and revokes the server-side session (`sid`) immediately.
+- **Server-side `AdminSession` store & `TAB_CLOSE_GRACE_MS=8000`:** Every login embeds a unique `sid` in the signed token and creates a MongoDB `AdminSession` document (`sid`, `activeTabs` of `{ tabId, lastSeenAt, gen }`, `closedAt`, `revoked`, `createdAt`, `expiresAt` with TTL index). A lightweight cleanup job periodically marks expired sessions revoked and purges old entries; expired or revoked sessions are also rejected immediately on read and clear the client cookie.
+- **Direct tab close vs. `F5` reload vs. multi-tab (`tabId` + `sendBeacon`):**
+  - Each `/admin` tab generates a unique `tabId` in `sessionStorage` (persists across `F5` reloads in that tab, unique across separate tabs).
+  - On `/admin` mount and `pageshow` (when authenticated), the client calls `POST /api/auth/tab-open` to register `tabId` and clear `closedAt`.
+  - On `pagehide` (leaving or closing `/admin`), the client sends `navigator.sendBeacon('/api/auth/tab-close', ...)` (accepting both `application/json` and `text/plain` JSON blobs). The backend removes `tabId` from `activeTabs` and sets `closedAt = Date.now()` **only when `activeTabs` becomes empty**.
+  - **Direct tab close:** Once no `/admin` tabs remain open and `Date.now() - closedAt >= TAB_CLOSE_GRACE_MS` (default `8000` ms, configurable e.g. `5000–10000`), the session is revoked and reopening `/admin` shows the login form with no Admin UI flash.
+  - **`F5` refresh survival:** `sessionStorage` keeps `tabId`, and `GET /api/auth/me?tabId=...&gen=...` immediately re-registers the tab and cancels the countdown (with monotonic `gen` ignoring out-of-order stale beacons).
+  - **Multi-tab & background tab safety:** Opening `/admin` in two tabs tracks two separate `tabId`s; closing Tab 1 leaves Tab 2 in `activeTabs` (`closedAt` stays `null`), so Tab 2 remains authenticated. Because there is no aggressive `setInterval` heartbeat timeout, switching to `/` while `/admin` stays open in a throttled background tab never causes accidental logouts.
 
 ---
 
@@ -170,6 +181,7 @@ HOST=0.0.0.0
 MONGODB_URI=mongodb://127.0.0.1:27017/ldcloud_mirror
 CORS_ORIGIN=*
 SESSION_SECRET=$(openssl rand -hex 32)
+TAB_CLOSE_GRACE_MS=8000
 EOF
 chmod 600 .env
 ```

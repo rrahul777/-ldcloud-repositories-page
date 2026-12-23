@@ -12,10 +12,16 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { clearMemoryAuthToken } from '@/models/apiClient';
 import {
   authenticateAdmin,
+  bumpAdminTabGen,
   clearAdminSession,
   getAdminSession,
+  getCurrentAdminTabGen,
+  getOrCreateAdminTabId,
+  notifyAdminTabOpen,
+  sendAdminTabCloseBeacon,
 } from '@/models/authModel';
 import {
   INITIAL_DISTANCE_ROWS,
@@ -155,6 +161,8 @@ export function useRepositoryController({ adminMode = false } = {}) {
   const copyTimerRef = useRef(null);
   const toastTimerRef = useRef(null);
   const searchInputRef = useRef(null);
+  const tabIdRef = useRef(null);
+  const tabGenRef = useRef(0);
 
   const showToast = useCallback((message) => {
     setToastMessage(message);
@@ -188,8 +196,17 @@ export function useRepositoryController({ adminMode = false } = {}) {
     let cancelled = false;
 
     async function loadInitialState() {
+      let tabId = null;
+      let gen = 0;
+      if (adminMode) {
+        tabId = getOrCreateAdminTabId();
+        gen = bumpAdminTabGen();
+        tabIdRef.current = tabId;
+        tabGenRef.current = gen;
+      }
+
       const [sessionResult, catalogResult] = await Promise.all([
-        adminMode ? getAdminSession() : Promise.resolve(null),
+        adminMode ? getAdminSession({ tabId, gen }) : Promise.resolve(null),
         fetchCatalog(),
       ]);
 
@@ -211,6 +228,46 @@ export function useRepositoryController({ adminMode = false } = {}) {
       cancelled = true;
     };
   }, [adminMode, showToast, syncFromCatalog]);
+
+  useEffect(() => {
+    if (!adminMode || !isAdmin) return undefined;
+
+    let disposed = false;
+    const tabId = tabIdRef.current || getOrCreateAdminTabId();
+    tabIdRef.current = tabId;
+
+    async function reportTabOpen(genValue) {
+      const res = await notifyAdminTabOpen({ tabId, gen: genValue });
+      if (!disposed && !res.ok && res.status === 401) {
+        clearMemoryAuthToken();
+        setAdminSession(null);
+      }
+    }
+
+    const initialGen = tabGenRef.current || getCurrentAdminTabGen();
+    tabGenRef.current = initialGen;
+    reportTabOpen(initialGen);
+
+    function handlePageShow() {
+      const nextGen = bumpAdminTabGen();
+      tabGenRef.current = nextGen;
+      reportTabOpen(nextGen);
+    }
+
+    function handlePageHide() {
+      const currentGen = tabGenRef.current || getCurrentAdminTabGen();
+      sendAdminTabCloseBeacon({ tabId, gen: currentGen });
+    }
+
+    window.addEventListener('pageshow', handlePageShow);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      disposed = true;
+      window.removeEventListener('pageshow', handlePageShow);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [adminMode, isAdmin]);
 
   useEffect(() => {
     return () => {
@@ -247,7 +304,14 @@ export function useRepositoryController({ adminMode = false } = {}) {
 
   const handleLogin = useCallback(
     async (email, password) => {
-      const result = await authenticateAdmin(email, password);
+      const tabId = adminMode ? tabIdRef.current || getOrCreateAdminTabId() : undefined;
+      const gen = adminMode ? bumpAdminTabGen() : undefined;
+      if (adminMode) {
+        tabIdRef.current = tabId;
+        tabGenRef.current = gen;
+      }
+
+      const result = await authenticateAdmin(email, password, { tabId, gen });
       if (!result.ok) {
         return { ok: false, error: result.error };
       }
@@ -262,7 +326,7 @@ export function useRepositoryController({ adminMode = false } = {}) {
       showToast(`Signed in as Admin (${result.session.email})`);
       return { ok: true, session: result.session };
     },
-    [showToast, syncFromCatalog]
+    [adminMode, showToast, syncFromCatalog]
   );
 
   const handleLogout = useCallback(async () => {

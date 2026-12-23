@@ -4,6 +4,10 @@ import cors from 'cors';
 import express from 'express';
 import mongoose from 'mongoose';
 import { connectDB } from './config/db.js';
+import {
+  startSessionCleanupTimer,
+  stopSessionCleanupTimer,
+} from './middleware/authMiddleware.js';
 import { seedDefaults } from './models/seedDefaults.js';
 import authRoutes from './routes/authRoutes.js';
 import catalogRoutes from './routes/catalogRoutes.js';
@@ -32,7 +36,7 @@ app.use(
     origin: corsOrigins,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Tab-Id', 'X-Tab-Gen'],
   })
 );
 
@@ -77,6 +81,7 @@ app.use((err, _req, res, _next) => {
 async function startServer() {
   await connectDB();
   await seedDefaults();
+  startSessionCleanupTimer();
 
   const server = app.listen(PORT, HOST, () => {
     console.log(
@@ -86,6 +91,7 @@ async function startServer() {
 
   const shutdown = async (signal) => {
     console.log(`[API] Received ${signal}, shutting down gracefully...`);
+    stopSessionCleanupTimer();
     server.close(async () => {
       try {
         await mongoose.connection.close();
